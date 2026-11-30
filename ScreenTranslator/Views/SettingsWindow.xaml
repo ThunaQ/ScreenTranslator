@@ -1,0 +1,301 @@
+<Window x:Class="ScreenTranslator.SettingsWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:local="clr-namespace:ScreenTranslator"
+        Title="{local:Loc settings.window}"
+        Width="540" Height="700" MinHeight="420"
+        ResizeMode="NoResize" WindowStartupLocation="CenterScreen"
+        Background="{DynamicResource WindowBg}"
+        FontFamily="Segoe UI Variable Text, Segoe UI" FontSize="13"
+        UseLayoutRounding="True" SnapsToDevicePixels="True">
+
+    <Window.Resources>
+        <ResourceDictionary>
+            <ResourceDictionary.MergedDictionaries>
+                <ResourceDictionary Source="/Resources/Theme.xaml"/>
+            </ResourceDictionary.MergedDictionaries>
+            <BooleanToVisibilityConverter x:Key="BoolToVis"/>
+        </ResourceDictionary>
+    </Window.Resources>
+
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+
+        <!-- Header and tabs -->
+        <StackPanel Grid.Row="0" Margin="28,26,28,0">
+            <TextBlock x:Name="TxtTitle" Text="{local:Loc settings.title}" Style="{StaticResource PageTitle}"/>
+            <TextBlock x:Name="TxtSubtitle" Text="{local:Loc settings.subtitle}"
+                       Style="{StaticResource Hint}" Margin="0,4,0,18"/>
+
+            <Grid>
+                <Border Height="1" Background="{StaticResource LineBrush}" VerticalAlignment="Bottom"/>
+                <StackPanel Orientation="Horizontal">
+                    <RadioButton x:Name="TabGeneral" GroupName="SettingsTabs" IsChecked="True"
+                                 Content="{local:Loc tab.general}" Style="{StaticResource TabButton}"/>
+                    <RadioButton x:Name="TabSubtitles" GroupName="SettingsTabs"
+                                 Content="{local:Loc section.subtitles}" Style="{StaticResource TabButton}"/>
+                    <RadioButton x:Name="TabWidget" GroupName="SettingsTabs"
+                                 Content="{local:Loc tab.widget}" Style="{StaticResource TabButton}"/>
+                </StackPanel>
+            </Grid>
+        </StackPanel>
+
+        <ScrollViewer x:Name="Scroller" Grid.Row="1" VerticalScrollBarVisibility="Auto">
+            <Grid Margin="28,22,28,20">
+
+                <!-- ============================ General tab ============================ -->
+                <StackPanel x:Name="PanelGeneral"
+                            Visibility="{Binding IsChecked, ElementName=TabGeneral, Converter={StaticResource BoolToVis}}">
+
+                    <TextBlock Text="{local:Loc section.language}" Style="{StaticResource SectionTitle}" Margin="0,0,0,14"/>
+
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="220"/>
+                        </Grid.ColumnDefinitions>
+                        <StackPanel VerticalAlignment="Center" Margin="0,0,16,0">
+                            <TextBlock Text="{local:Loc ui.language.label}" Style="{StaticResource RowLabel}"/>
+                            <TextBlock Text="{local:Loc ui.language.hint}" Style="{StaticResource Hint}" Margin="0,2,0,0"/>
+                        </StackPanel>
+                        <ComboBox x:Name="CmbUiLang" Grid.Column="1" VerticalAlignment="Center"
+                                  DisplayMemberPath="Name" SelectedValuePath="Code"/>
+                    </Grid>
+
+                    <Border Style="{StaticResource Divider}" Margin="0,22,0,20"/>
+
+                    <Grid Margin="0,0,0,14">
+                        <TextBlock Text="{local:Loc section.translation}" Style="{StaticResource SectionTitle}" VerticalAlignment="Center"/>
+                        <Button x:Name="BtnSwap" Content="{local:Loc swap}" Style="{StaticResource LinkButton}"
+                                HorizontalAlignment="Right" Click="BtnSwap_Click"/>
+                    </Grid>
+
+                    <Grid Margin="0,0,0,14">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="220"/>
+                        </Grid.ColumnDefinitions>
+                        <StackPanel VerticalAlignment="Center" Margin="0,0,16,0">
+                            <TextBlock Text="{local:Loc engine.label}" Style="{StaticResource RowLabel}"/>
+                            <TextBlock Text="{local:Loc engine.hint}" Style="{StaticResource Hint}" Margin="0,2,0,0"/>
+                        </StackPanel>
+                        <ComboBox x:Name="CmbApi" Grid.Column="1" VerticalAlignment="Center">
+                            <ComboBoxItem Content="Google Translate"/>
+                            <ComboBoxItem Content="Yandex Translate"/>
+                        </ComboBox>
+                    </Grid>
+
+                    <Grid Margin="0,0,0,14">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="220"/>
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Text="{local:Loc from}" Style="{StaticResource RowLabel}" VerticalAlignment="Center"/>
+                        <ComboBox x:Name="CmbSourceLang" Grid.Column="1" VerticalAlignment="Center"
+                                  DisplayMemberPath="Name" SelectedValuePath="Code"/>
+                    </Grid>
+
+                    <Grid Margin="0,0,0,14">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="220"/>
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Text="{local:Loc to}" Style="{StaticResource RowLabel}" VerticalAlignment="Center"/>
+                        <ComboBox x:Name="CmbTargetLang" Grid.Column="1" VerticalAlignment="Center"
+                                  DisplayMemberPath="Name" SelectedValuePath="Code"/>
+                    </Grid>
+
+                    <CheckBox x:Name="ChkAutoDetect" Style="{StaticResource ToggleSwitch}" Margin="0,0,0,8">
+                        <StackPanel>
+                            <TextBlock Text="{local:Loc auto.label}" Style="{StaticResource RowLabel}"/>
+                            <TextBlock Text="{local:Loc auto.hint}" Style="{StaticResource Hint}" Margin="0,2,0,0"/>
+                        </StackPanel>
+                    </CheckBox>
+
+                    <TextBlock x:Name="TxtLangNote" Style="{StaticResource Hint}" Margin="0,4,0,0" Visibility="Collapsed"/>
+
+                    <Border Style="{StaticResource Divider}" Margin="0,22,0,20"/>
+
+                    <TextBlock Text="{local:Loc section.shortcut}" Style="{StaticResource SectionTitle}" Margin="0,0,0,14"/>
+
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="220"/>
+                        </Grid.ColumnDefinitions>
+                        <StackPanel VerticalAlignment="Top" Margin="0,0,16,0">
+                            <TextBlock Text="{local:Loc shortcut.label}" Style="{StaticResource RowLabel}" Margin="0,8,0,0"/>
+                            <TextBlock x:Name="TxtCaptureHint" Style="{StaticResource Hint}" Margin="0,2,0,0"/>
+                        </StackPanel>
+                        <local:HotkeyRecorder x:Name="RecCapture" Grid.Column="1"/>
+                    </Grid>
+
+                    <Border Style="{StaticResource Divider}" Margin="0,18,0,20"/>
+
+                    <TextBlock Text="{local:Loc section.general}" Style="{StaticResource SectionTitle}" Margin="0,0,0,14"/>
+
+                    <CheckBox x:Name="ChkStartUp" Style="{StaticResource ToggleSwitch}">
+                        <StackPanel>
+                            <TextBlock Text="{local:Loc startup.label}" Style="{StaticResource RowLabel}"/>
+                            <TextBlock Text="{local:Loc startup.hint}" Style="{StaticResource Hint}" Margin="0,2,0,0"/>
+                        </StackPanel>
+                    </CheckBox>
+                </StackPanel>
+
+                <!-- ============================ Subtitles tab ============================ -->
+                <StackPanel x:Name="PanelSubtitles"
+                            Visibility="{Binding IsChecked, ElementName=TabSubtitles, Converter={StaticResource BoolToVis}}">
+
+                    <TextBlock x:Name="TxtSubHint" Style="{StaticResource Hint}" Margin="0,0,0,20"/>
+
+                    <Grid Margin="0,0,0,6">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="220"/>
+                        </Grid.ColumnDefinitions>
+                        <StackPanel VerticalAlignment="Center" Margin="0,0,16,0">
+                            <TextBlock Text="{local:Loc sub.source.label}" Style="{StaticResource RowLabel}"/>
+                            <TextBlock Text="{local:Loc sub.source.hint}" Style="{StaticResource Hint}" Margin="0,2,0,0"/>
+                        </StackPanel>
+                        <ComboBox x:Name="CmbSubSource" Grid.Column="1" VerticalAlignment="Center"
+                                  DisplayMemberPath="Name" SelectedValuePath="Code"/>
+                    </Grid>
+
+                    <TextBlock x:Name="TxtSubNote" Style="{StaticResource Hint}" Margin="0,0,0,8" Visibility="Collapsed"/>
+
+                    <Grid Margin="0,8,0,14">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="220"/>
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Text="{local:Loc sub.lang.label}" Style="{StaticResource RowLabel}" VerticalAlignment="Center"/>
+                        <ComboBox x:Name="CmbSubLang" Grid.Column="1" VerticalAlignment="Center"
+                                  DisplayMemberPath="Name" SelectedValuePath="Code"/>
+                    </Grid>
+
+                    <Border Style="{StaticResource Divider}" Margin="0,8,0,20"/>
+
+                    <Grid Margin="0,0,0,14">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="220"/>
+                        </Grid.ColumnDefinitions>
+                        <StackPanel VerticalAlignment="Top" Margin="0,0,16,0">
+                            <TextBlock Text="{local:Loc sub.area.label}" Style="{StaticResource RowLabel}" Margin="0,8,0,0"/>
+                            <TextBlock Text="{local:Loc sub.area.hint}" Style="{StaticResource Hint}" Margin="0,2,0,0"/>
+                        </StackPanel>
+                        <StackPanel Grid.Column="1">
+                            <Button Content="{local:Loc sub.area.choose}" Style="{StaticResource SecondaryButton}"
+                                    Click="BtnChooseArea_Click"/>
+                            <TextBlock x:Name="TxtAreaInfo" Style="{StaticResource Hint}" Margin="0,6,0,0"/>
+                        </StackPanel>
+                    </Grid>
+
+                    <Grid Margin="0,0,0,14">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="220"/>
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Text="{local:Loc sub.mode.label}" Style="{StaticResource RowLabel}" VerticalAlignment="Center"/>
+                        <ComboBox x:Name="CmbSubMode" Grid.Column="1" VerticalAlignment="Center"
+                                  DisplayMemberPath="Name" SelectedValuePath="Code"/>
+                    </Grid>
+
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="220"/>
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Text="{local:Loc sub.size.label}" Style="{StaticResource RowLabel}" VerticalAlignment="Center"/>
+                        <Grid Grid.Column="1">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="48"/>
+                            </Grid.ColumnDefinitions>
+                            <Slider x:Name="SldSize" Minimum="14" Maximum="48" SmallChange="1" LargeChange="4"
+                                    TickFrequency="1" IsSnapToTickEnabled="True" VerticalAlignment="Center"/>
+                            <TextBlock x:Name="TxtSizeValue" Grid.Column="1" Style="{StaticResource RowLabel}"
+                                       HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                        </Grid>
+                    </Grid>
+
+                    <CheckBox x:Name="ChkSubInCaptures" Style="{StaticResource ToggleSwitch}" Margin="0,20,0,0">
+                        <StackPanel>
+                            <TextBlock Text="{local:Loc sub.captures.label}" Style="{StaticResource RowLabel}"/>
+                            <TextBlock Text="{local:Loc sub.captures.hint}" Style="{StaticResource Hint}" Margin="0,2,0,0"/>
+                        </StackPanel>
+                    </CheckBox>
+
+                    <Border Style="{StaticResource Divider}" Margin="0,22,0,20"/>
+
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="220"/>
+                        </Grid.ColumnDefinitions>
+                        <StackPanel VerticalAlignment="Top" Margin="0,0,16,0">
+                            <TextBlock Text="{local:Loc sub.shortcut.label}" Style="{StaticResource RowLabel}" Margin="0,8,0,0"/>
+                            <TextBlock x:Name="TxtSubtitleHotkeyHint" Style="{StaticResource Hint}" Margin="0,2,0,0"/>
+                        </StackPanel>
+                        <local:HotkeyRecorder x:Name="RecSubtitle" Grid.Column="1"/>
+                    </Grid>
+                </StackPanel>
+
+                <!-- ============================ Quick translate tab ============================ -->
+                <StackPanel x:Name="PanelWidget"
+                            Visibility="{Binding IsChecked, ElementName=TabWidget, Converter={StaticResource BoolToVis}}">
+
+                    <TextBlock Text="{local:Loc widget.hint}" Style="{StaticResource Hint}" Margin="0,0,0,20"/>
+
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="220"/>
+                        </Grid.ColumnDefinitions>
+                        <StackPanel VerticalAlignment="Top" Margin="0,0,16,0">
+                            <TextBlock Text="{local:Loc widget.shortcut.label}" Style="{StaticResource RowLabel}" Margin="0,8,0,0"/>
+                            <TextBlock x:Name="TxtWidgetHotkeyHint" Style="{StaticResource Hint}" Margin="0,2,0,0"/>
+                        </StackPanel>
+                        <local:HotkeyRecorder x:Name="RecWidget" Grid.Column="1"/>
+                    </Grid>
+
+                    <Border Style="{StaticResource Divider}" Margin="0,22,0,20"/>
+
+                    <CheckBox x:Name="ChkWidgetTopmost" Style="{StaticResource ToggleSwitch}" Margin="0,0,0,18">
+                        <StackPanel>
+                            <TextBlock Text="{local:Loc widget.topmost.label}" Style="{StaticResource RowLabel}"/>
+                            <TextBlock Text="{local:Loc widget.topmost.hint}" Style="{StaticResource Hint}" Margin="0,2,0,0"/>
+                        </StackPanel>
+                    </CheckBox>
+
+                    <CheckBox x:Name="ChkWidgetDictionary" Style="{StaticResource ToggleSwitch}">
+                        <StackPanel>
+                            <TextBlock Text="{local:Loc widget.dictionary.label}" Style="{StaticResource RowLabel}"/>
+                            <TextBlock Text="{local:Loc widget.dictionary.hint}" Style="{StaticResource Hint}" Margin="0,2,0,0"/>
+                        </StackPanel>
+                    </CheckBox>
+                </StackPanel>
+            </Grid>
+        </ScrollViewer>
+
+        <Border Grid.Row="2" Background="{StaticResource FooterBg}" BorderBrush="{StaticResource LineBrush}"
+                BorderThickness="0,1,0,0" Padding="28,16">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+                <TextBlock x:Name="TxtError" Foreground="{StaticResource Danger}" FontSize="12" TextWrapping="Wrap"
+                           VerticalAlignment="Center" Margin="0,0,16,0" Visibility="Collapsed"/>
+                <StackPanel Grid.Column="1" Orientation="Horizontal">
+                    <Button Content="{local:Loc btn.cancel}" Style="{StaticResource SecondaryButton}" IsCancel="True" Margin="0,0,10,0"/>
+                    <Button Content="{local:Loc btn.save}" Style="{StaticResource PrimaryButton}" IsDefault="True" Click="BtnSave_Click"/>
+                </StackPanel>
+            </Grid>
+        </Border>
+    </Grid>
+</Window>

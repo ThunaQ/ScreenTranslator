@@ -1,4 +1,4 @@
-﻿#nullable disable
+#nullable disable
 using System;
 using System.Diagnostics;
 using System.Threading.Tasks;
@@ -18,18 +18,26 @@ namespace ScreenTranslator
     public partial class MainWindow : Window
     {
         private const int HotkeyId = 9000;
+        private const int SubtitleHotkeyId = 9001;
+        private const int WidgetHotkeyId = 9002;
 
         private readonly TranslationService translationService = new TranslationService();
+        private readonly SubtitleTranslator subtitleTranslator;
+        private readonly DictionaryService dictionaryService = new DictionaryService();
+        private QuickTranslateWindow quickWindow;
         private readonly bool needsFirstRunSetup;
 
         private System.Windows.Forms.NotifyIcon trayIcon;
         private IntPtr windowHandle = IntPtr.Zero;
         private bool hotkeyRegistered;
+        private bool subtitleHotkeyRegistered;
+        private bool widgetHotkeyRegistered;
 
         private DrawingBitmap frozenScreen;
         private bool overlayActive;
         private bool isDrawing;
         private bool startingCapture;
+        private bool areaEditorOpen;
         private DateTime overlayShownAt = DateTime.MinValue;
         private Point startPoint;
 
@@ -40,11 +48,25 @@ namespace ScreenTranslator
 
         public MainWindow()
         {
+            // Only one copy may run. A second start (Start menu, installer's "launch" option, autostart + manual
+            // start) asks the running copy to open Settings and quits.
+            if (!SingleInstance.TryAcquire())
+            {
+                SingleInstance.NotifyRunningInstance();
+                Environment.Exit(0);
+            }
+
             // Settings must be loaded before the hotkey is registered (OnSourceInitialized runs later).
-            needsFirstRunSetup = !AppSettings.Load();
+            AppSettings.Load();
+            needsFirstRunSetup = !AppSettings.FirstRunCompleted;
 
             InitializeComponent();
             InitializeTrayIcon();
+
+            subtitleTranslator = new SubtitleTranslator(translationService, Dispatcher);
+            subtitleTranslator.Stopped += OnSubtitleStopped;
+
+            SingleInstance.StartListening(() => Dispatcher.BeginInvoke(new Action(OpenSettings)));
 
             // The tray menu is built in code, so it rebuilds itself when the interface language changes.
             Loc.LanguageChanged += BuildTrayMenu;
@@ -76,11 +98,17 @@ namespace ScreenTranslator
             UpdateTrayText();
         }
 
-        /// <summary>(Re)creates the tray menu so its texts follow the interface language.</summary>
+        /// <summary>(Re)creates the tray menu so its texts follow the interface language and subtitle state.</summary>
         private void BuildTrayMenu()
         {
+            bool subtitlesOn = subtitleTranslator != null && subtitleTranslator.IsRunning;
+
             var menu = new System.Windows.Forms.ContextMenuStrip();
             menu.Items.Add(Loc.T("tray.translate"), null, (s, e) => _ = BeginCaptureAsync(250));
+            menu.Items.Add(Loc.T("tray.widget"), null, (s, e) => ToggleQuickTranslate());
+            menu.Items.Add(Loc.T(subtitlesOn ? "tray.subtitles.stop" : "tray.subtitles.start"), null, (s, e) => ToggleSubtitles());
+            menu.Items.Add(Loc.T("tray.subtitles.area"), null, (s, e) => OpenSubtitleAreaEditor());
+            menu.Items.Add(new System.Windows.Forms.ToolStripSeparator());
             menu.Items.Add(Loc.T("tray.history"), null, (s, e) => OpenHistory());
             menu.Items.Add(Loc.T("tray.settings"), null, (s, e) => OpenSettings());
             menu.Items.Add(new System.Windows.Forms.ToolStripSeparator());
@@ -99,6 +127,11 @@ namespace ScreenTranslator
 
         private void OpenSettings()
         {
+            OpenSettings(false);
+        }
+
+        private void OpenSettings(bool firstRun)
+        {
             if (settingsWindow != null)
             {
                 settingsWindow.Activate();
@@ -108,17 +141,26 @@ namespace ScreenTranslator
             if (overlayActive)
                 HideOverlay();
 
-            settingsWindow = new SettingsWindow { Topmost = true };
+            settingsWindow = new SettingsWindow(firstRun) { Topmost = true };
             bool? saved = settingsWindow.ShowDialog();
             settingsWindow = null;
 
             // A modal dialog can leave this hidden window disabled; the overlay needs it enabled.
             IsEnabled = true;
 
-            if (saved == true)
+            if (firstRun)
+            {
+                // Whether the user pressed Save or just closed the window, the welcome screen is done. Closing it
+                // keeps the defaults (including "start with Windows") so it never nags again.
+                AppSettings.FirstRunCompleted = true;
+                try { AppSettings.Save(); } catch (Exception ex) { AppLog.Write("Could not save first run state: " + ex.Message); }
+            }
+
+            if (saved == true || firstRun)
             {
                 RegisterHotkey();
                 UpdateTrayText();
+                quickWindow?.ApplySettings();
             }
         }
 
@@ -139,12 +181,90 @@ namespace ScreenTranslator
         {
             Hide();
 
+            // Brand new install (or first start of this version): open Settings so the user lands there.
             if (needsFirstRunSetup)
-                Dispatcher.BeginInvoke(new Action(OpenSettings));
+                Dispatcher.BeginInvoke(new Action(() => OpenSettings(true)));
         }
 
         // ------------------------------------------------------------------
-        // Global hotkey
+        // Subtitle translation
+        // ------------------------------------------------------------------
+
+        private void ToggleSubtitles()
+        {
+            if (settingsWindow != null || areaEditorOpen)
+                return;
+
+            if (subtitleTranslator.IsRunning)
+            {
+                subtitleTranslator.Stop();
+                trayIcon?.ShowBalloonTip(2500, "ScreenTranslator", Loc.T("subtitle.stopped"),
+                    System.Windows.Forms.ToolTipIcon.Info);
+            }
+            else
+            {
+                if (overlayActive)
+                    HideOverlay();
+
+                if (subtitleTranslator.Start(out string error))
+                {
+                    trayIcon?.ShowBalloonTip(3000, "ScreenTranslator",
+                        Loc.T("subtitle.started", AppSettings.SubtitleHotkeyDisplay),
+                        System.Windows.Forms.ToolTipIcon.Info);
+                }
+                else
+                {
+                    trayIcon?.ShowBalloonTip(5000, "ScreenTranslator", error, System.Windows.Forms.ToolTipIcon.Warning);
+                }
+            }
+
+            BuildTrayMenu();
+        }
+
+        /// <summary>Opens the quick translate box, or hides it when it is already in front.</summary>
+        private void ToggleQuickTranslate()
+        {
+            if (settingsWindow != null || areaEditorOpen)
+                return; // a modal dialog is open
+
+            if (quickWindow == null)
+            {
+                quickWindow = new QuickTranslateWindow(translationService, dictionaryService);
+                quickWindow.Closed += (s, e) => quickWindow = null;
+            }
+
+            quickWindow.Toggle();
+        }
+
+        /// <summary>Lets the user drag a frame over the place where the subtitles appear.</summary>
+        private void OpenSubtitleAreaEditor()
+        {
+            if (settingsWindow != null || areaEditorOpen)
+                return;
+
+            if (overlayActive)
+                HideOverlay();
+
+            areaEditorOpen = true;
+            try
+            {
+                new SubtitleAreaEditor().ShowDialog();
+            }
+            finally
+            {
+                areaEditorOpen = false;
+                IsEnabled = true;
+            }
+        }
+
+        private void OnSubtitleStopped(string message)
+        {
+            trayIcon?.ShowBalloonTip(5000, "ScreenTranslator", message, System.Windows.Forms.ToolTipIcon.Warning);
+            BuildTrayMenu();
+        }
+
+        // ------------------------------------------------------------------
+        // Global hotkeys
         // ------------------------------------------------------------------
 
         protected override void OnSourceInitialized(EventArgs e)
@@ -162,36 +282,60 @@ namespace ScreenTranslator
             if (windowHandle == IntPtr.Zero)
                 return false;
 
-            if (hotkeyRegistered)
-            {
-                NativeMethods.UnregisterHotKey(windowHandle, HotkeyId);
-                hotkeyRegistered = false;
-            }
+            hotkeyRegistered = RegisterOne(HotkeyId, hotkeyRegistered,
+                AppSettings.HotkeyModifiers, AppSettings.HotkeyKey, AppSettings.HotkeyDisplay);
 
-            hotkeyRegistered = NativeMethods.RegisterHotKey(
-                windowHandle, HotkeyId, AppSettings.HotkeyModifiers | NativeMethods.ModNoRepeat, AppSettings.HotkeyKey);
+            subtitleHotkeyRegistered = RegisterOne(SubtitleHotkeyId, subtitleHotkeyRegistered,
+                AppSettings.SubtitleHotkeyModifiers, AppSettings.SubtitleHotkeyKey, AppSettings.SubtitleHotkeyDisplay);
 
-            AppLog.Write("Hotkey " + AppSettings.HotkeyDisplay + " registered: " + hotkeyRegistered);
+            widgetHotkeyRegistered = RegisterOne(WidgetHotkeyId, widgetHotkeyRegistered,
+                AppSettings.WidgetHotkeyModifiers, AppSettings.WidgetHotkeyKey, AppSettings.WidgetHotkeyDisplay);
 
-            if (!hotkeyRegistered)
+            return hotkeyRegistered;
+        }
+
+        private bool RegisterOne(int id, bool wasRegistered, uint modifiers, uint key, string display)
+        {
+            if (wasRegistered)
+                NativeMethods.UnregisterHotKey(windowHandle, id);
+
+            bool ok = NativeMethods.RegisterHotKey(windowHandle, id, modifiers | NativeMethods.ModNoRepeat, key);
+            AppLog.Write("Hotkey " + display + " registered: " + ok);
+
+            if (!ok)
             {
                 trayIcon?.ShowBalloonTip(5000, "ScreenTranslator",
-                    Loc.T("balloon.hotkeyused", AppSettings.HotkeyDisplay),
+                    Loc.T("balloon.hotkeyused", display),
                     System.Windows.Forms.ToolTipIcon.Warning);
             }
 
-            return hotkeyRegistered;
+            return ok;
         }
 
         private IntPtr HwndHook(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
         {
             const int WM_HOTKEY = 0x0312;
 
-            if (msg == WM_HOTKEY && wParam.ToInt32() == HotkeyId)
+            if (msg == WM_HOTKEY)
             {
-                handled = true;
-                AppLog.Write("Hotkey pressed");
-                _ = BeginCaptureAsync();
+                int id = wParam.ToInt32();
+
+                if (id == HotkeyId)
+                {
+                    handled = true;
+                    AppLog.Write("Hotkey pressed");
+                    _ = BeginCaptureAsync();
+                }
+                else if (id == SubtitleHotkeyId)
+                {
+                    handled = true;
+                    ToggleSubtitles();
+                }
+                else if (id == WidgetHotkeyId)
+                {
+                    handled = true;
+                    ToggleQuickTranslate();
+                }
             }
 
             return IntPtr.Zero;
@@ -203,8 +347,8 @@ namespace ScreenTranslator
 
         private async Task BeginCaptureAsync(int initialDelayMs = 0)
         {
-            if (settingsWindow != null || startingCapture)
-                return; // the modal settings dialog would block the overlay
+            if (settingsWindow != null || areaEditorOpen || startingCapture)
+                return; // a modal dialog would block the overlay
 
             if (overlayActive)
             {
@@ -494,8 +638,14 @@ namespace ScreenTranslator
         {
             Loc.LanguageChanged -= BuildTrayMenu;
 
+            subtitleTranslator?.Dispose();
+
             if (hotkeyRegistered)
                 NativeMethods.UnregisterHotKey(windowHandle, HotkeyId);
+            if (subtitleHotkeyRegistered)
+                NativeMethods.UnregisterHotKey(windowHandle, SubtitleHotkeyId);
+            if (widgetHotkeyRegistered)
+                NativeMethods.UnregisterHotKey(windowHandle, WidgetHotkeyId);
 
             frozenScreen?.Dispose();
             popup?.Close();
@@ -507,6 +657,7 @@ namespace ScreenTranslator
                 trayIcon.Dispose();
             }
 
+            SingleInstance.Release();
             base.OnClosed(e);
         }
     }

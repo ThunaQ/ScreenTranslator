@@ -1,4 +1,4 @@
-﻿#nullable disable
+#nullable disable
 using GTranslate.Translators;
 using System;
 using System.Collections.Generic;
@@ -193,6 +193,8 @@ namespace ScreenTranslator
             public string Text = "";
             public double MeanConfidence;
             public int CharCount;
+            public bool HasBounds;
+            public int MinX, MinY, MaxX, MaxY; // union of the kept lines, in processed-image pixels
 
             // Rewards confident results but also longer ones, so a pass that kept three words
             // doesn't beat a pass that read the whole paragraph.
@@ -204,6 +206,7 @@ namespace ScreenTranslator
             public byte[] Pixels;
             public int Width;
             public int Height;
+            public double Scale; // processed width / original width
         }
 
         private static string ResolveOcrLanguages(string preferredTess, bool autoDetect, out string missing)
@@ -318,15 +321,15 @@ namespace ScreenTranslator
             return ocrEngine;
         }
 
-        private static OcrOutput RunVariant(TesseractEngine engine, byte[] pixels, int width, int height, PageSegMode mode)
+        private static OcrOutput RunVariant(TesseractEngine engine, byte[] pixels, int width, int height, PageSegMode mode, float minWordConfidence = MinWordConfidence)
         {
             using (Bitmap bitmap = ToPaddedBitmap(pixels, width, height, ImagePadding))
             {
-                return RunOcr(engine, bitmap, mode);
+                return RunOcr(engine, bitmap, mode, minWordConfidence);
             }
         }
 
-        private static OcrOutput RunOcr(TesseractEngine engine, Bitmap bitmap, PageSegMode mode)
+        private static OcrOutput RunOcr(TesseractEngine engine, Bitmap bitmap, PageSegMode mode, float minWordConfidence = MinWordConfidence)
         {
             byte[] imageBytes;
             using (var stream = new MemoryStream())
@@ -357,7 +360,7 @@ namespace ScreenTranslator
                         string word = iter.GetText(PageIteratorLevel.Word)?.Trim();
                         float confidence = iter.GetConfidence(PageIteratorLevel.Word);
 
-                        if (IsUsableWord(word, confidence))
+                        if (IsUsableWord(word, confidence, minWordConfidence))
                         {
                             lineWords.Add(word);
                             confidenceSum += confidence * word.Length;
@@ -383,11 +386,29 @@ namespace ScreenTranslator
                     while (iter.Next(PageIteratorLevel.Word));
 
                     string text = MergeLines(lines);
+
+                    bool hasBounds = false;
+                    int minX = int.MaxValue, minY = int.MaxValue, maxX = 0, maxY = 0;
+                    foreach (var item in lines)
+                    {
+                        if (item.Bounds.Width <= 0 || item.Bounds.Height <= 0) continue;
+                        hasBounds = true;
+                        minX = Math.Min(minX, item.Bounds.X1);
+                        minY = Math.Min(minY, item.Bounds.Y1);
+                        maxX = Math.Max(maxX, item.Bounds.X2);
+                        maxY = Math.Max(maxY, item.Bounds.Y2);
+                    }
+
                     return new OcrOutput
                     {
                         Text = text,
                         CharCount = text.Count(char.IsLetterOrDigit),
-                        MeanConfidence = confidenceChars == 0 ? 0 : confidenceSum / confidenceChars
+                        MeanConfidence = confidenceChars == 0 ? 0 : confidenceSum / confidenceChars,
+                        HasBounds = hasBounds,
+                        MinX = minX,
+                        MinY = minY,
+                        MaxX = maxX,
+                        MaxY = maxY
                     };
                 }
             }
@@ -397,11 +418,11 @@ namespace ScreenTranslator
         // Text clean-up
         // ------------------------------------------------------------------
 
-        private static bool IsUsableWord(string word, float confidence)
+        private static bool IsUsableWord(string word, float confidence, float minWordConfidence)
         {
             if (string.IsNullOrEmpty(word)) return false;
             if (!word.Any(char.IsLetterOrDigit)) return false;          // pure symbols are never text
-            if (confidence < MinWordConfidence) return false;
+            if (confidence < minWordConfidence) return false;
             if (word.Length == 1 && confidence < 60 && !char.IsDigit(word[0])) return false; // lone shaky glyph
             return true;
         }
@@ -488,9 +509,9 @@ namespace ScreenTranslator
             return Math.Max(1.0, scale);
         }
 
-        private static GrayImage ToUpscaledGray(Bitmap source)
+        private static GrayImage ToUpscaledGray(Bitmap source, double? forcedScale = null)
         {
-            double scale = ChooseScale(source.Width, source.Height);
+            double scale = forcedScale ?? ChooseScale(source.Width, source.Height);
             int w = Math.Max(1, (int)Math.Round(source.Width * scale));
             int h = Math.Max(1, (int)Math.Round(source.Height * scale));
 
@@ -526,7 +547,7 @@ namespace ScreenTranslator
                         }
                     }
 
-                    return new GrayImage { Pixels = pixels, Width = w, Height = h };
+                    return new GrayImage { Pixels = pixels, Width = w, Height = h, Scale = (double)w / source.Width };
                 }
                 finally
                 {
@@ -700,6 +721,170 @@ namespace ScreenTranslator
             }
 
             return threshold;
+        }
+
+        // ------------------------------------------------------------------
+        // Subtitles
+        // ------------------------------------------------------------------
+
+        // Subtitles are held to a stricter standard than a screenshot: a wrong word on a subtitle is worse than a
+        // missing one, because the nonsense then gets translated and shown on top of the video.
+        private const float SubtitleMinWordConfidence = 50f;
+        private const double SubtitleMinMeanConfidence = 62;
+
+        /// <summary>Reads subtitle text from the user's subtitle area and reports where the text sits inside it.</summary>
+        public Task<SubtitleOcrResult> ReadSubtitleAsync(Bitmap area, string tessLang)
+        {
+            if (!IsLanguageDataInstalled(tessLang))
+                throw new FileNotFoundException("Text recognition data is missing.", tessLang + ".traineddata");
+
+            return Task.Run(() => RecognizeSubtitle(area, tessLang));
+        }
+
+        public Task<(string Text, string Engine)> TranslateTextAsync(string text, string targetLang, string sourceLang, string preferredApi) =>
+            TranslateWithFallbackAsync(TrimForTranslation(text), targetLang, sourceLang, preferredApi);
+
+        private SubtitleOcrResult RecognizeSubtitle(Bitmap area, string language)
+        {
+            ocrLock.Wait();
+            try
+            {
+                TesseractEngine engine = GetOcrEngine(language);
+
+                // Subtitle text is big, so 1:1 is enough and much faster; only short areas get enlarged.
+                GrayImage gray = ToUpscaledGray(area, area.Height < 140 ? 1.5 : 1.0);
+
+                // Subtitles are bright text over moving video. Keep only the bright pixels and draw them as
+                // black text on white: that removes the picture behind the text, which is what confuses OCR.
+                byte[] mask = null;
+                foreach (int threshold in new[] { 190, 230 })
+                {
+                    byte[] candidate = BrightTextMask(gray.Pixels, threshold, out double ratio);
+
+                    if (ratio < 0.0015)
+                        return new SubtitleOcrResult();   // almost nothing bright: no subtitle on screen
+
+                    if (ratio <= 0.12)
+                    {
+                        mask = candidate;
+                        break;
+                    }
+                }
+
+                if (mask == null)
+                    return new SubtitleOcrResult();       // bright everywhere (snow, sky): the mask would be meaningless
+
+                mask = Thicken(mask, gray.Width, gray.Height);
+
+                OcrOutput output = RunVariant(engine, mask, gray.Width, gray.Height, PageSegMode.SingleBlock, SubtitleMinWordConfidence);
+                if (output == null || !output.HasBounds || output.MeanConfidence < SubtitleMinMeanConfidence)
+                    return new SubtitleOcrResult();
+
+                // Drop pieces that are not words or numbers (icon fragments, "G@whoop", stray symbols). If too much of
+                // the read was junk, the whole read is junk: better to show nothing than a nonsense sentence.
+                string cleaned = CleanSubtitleText(output.Text, out int totalTokens, out int keptTokens);
+                if (keptTokens == 0 || keptTokens < totalTokens * 0.7 || cleaned.Count(char.IsLetterOrDigit) < 3)
+                    return new SubtitleOcrResult();
+
+                double scale = gray.Scale;
+                float x = (float)Math.Max(0, (output.MinX - ImagePadding) / scale);
+                float y = (float)Math.Max(0, (output.MinY - ImagePadding) / scale);
+                float w = (float)Math.Max(1, (output.MaxX - output.MinX) / scale);
+                float h = (float)Math.Max(1, (output.MaxY - output.MinY) / scale);
+
+                return new SubtitleOcrResult
+                {
+                    Text = cleaned,
+                    Confidence = output.MeanConfidence,
+                    HasBounds = true,
+                    X = x,
+                    Y = y,
+                    Width = w,
+                    Height = h
+                };
+            }
+            finally
+            {
+                ocrLock.Release();
+            }
+        }
+
+        private static readonly char[] SubtitleEdgeChars =
+        {
+            '"', '\'', '\u201C', '\u201D', '\u2018', '\u2019', '(', ')', '[', ']', '.', ',', '!', '?', ';', ':',
+            '\u2026', '-', '\u2013', '\u2014', '\u00BF', '\u00A1', '\u266A', '*'
+        };
+
+        private static string CleanSubtitleText(string text, out int totalTokens, out int keptTokens)
+        {
+            var kept = new List<string>();
+            totalTokens = 0;
+
+            foreach (string token in text.Split(new[] { ' ', '\n', '\r', '\t' }, StringSplitOptions.RemoveEmptyEntries))
+            {
+                totalTokens++;
+                if (IsSubtitleToken(token))
+                    kept.Add(token);
+            }
+
+            keptTokens = kept.Count;
+            return string.Join(" ", kept);
+        }
+
+        /// <summary>A real subtitle token is a word (letters, apostrophes, hyphens) or a number. Mixed junk is not.</summary>
+        private static bool IsSubtitleToken(string token)
+        {
+            string core = token.Trim(SubtitleEdgeChars);
+            if (core.Length == 0)
+                return false;
+
+            bool word = core.All(c => char.IsLetter(c) || c == '\'' || c == '\u2019' || c == '-');
+            bool number = core.All(c => char.IsDigit(c) || c == ',' || c == '.' || c == ':' || c == '%');
+            return word || number;
+        }
+
+        private static byte[] BrightTextMask(byte[] gray, int threshold, out double ratio)
+        {
+            var mask = new byte[gray.Length];
+            int count = 0;
+
+            for (int i = 0; i < gray.Length; i++)
+            {
+                if (gray[i] >= threshold)
+                {
+                    mask[i] = 0;   // text: black
+                    count++;
+                }
+                else
+                {
+                    mask[i] = 255; // everything else: white
+                }
+            }
+
+            ratio = gray.Length == 0 ? 0 : count / (double)gray.Length;
+            return mask;
+        }
+
+        /// <summary>Grows the black text by one pixel; thin bright strokes read much better that way.</summary>
+        private static byte[] Thicken(byte[] source, int width, int height)
+        {
+            var result = new byte[source.Length];
+
+            for (int y = 0; y < height; y++)
+            {
+                for (int x = 0; x < width; x++)
+                {
+                    int i = y * width + x;
+                    bool black = source[i] == 0
+                                 || (x > 0 && source[i - 1] == 0)
+                                 || (x < width - 1 && source[i + 1] == 0)
+                                 || (y > 0 && source[i - width] == 0)
+                                 || (y < height - 1 && source[i + width] == 0);
+                    result[i] = black ? (byte)0 : (byte)255;
+                }
+            }
+
+            return result;
         }
 
         public void Dispose()

@@ -45,13 +45,86 @@ namespace ScreenTranslator
             All.FirstOrDefault(l => string.Equals(l.Code, code, StringComparison.OrdinalIgnoreCase));
     }
 
+    public sealed class SubtitleModeOption
+    {
+        public SubtitleModeOption(string code)
+        {
+            Code = code;
+        }
+
+        public string Code { get; }
+
+        public string Name => Loc.T("sub.mode." + Code);
+    }
+
+    public static class SubtitleModes
+    {
+        public static readonly IReadOnlyList<SubtitleModeOption> All = new[]
+        {
+            new SubtitleModeOption("above"),
+            new SubtitleModeOption("cover"),
+        };
+    }
+
     public static class AppSettings
     {
         public static string SelectedApi = "Google";
         public static string SourceLang = "en";
         public static string TargetLang = "tr";
         public static bool AutoDetectSource = false;
-        public static bool AutoStart = false;
+        public static bool AutoStart = true; // new installs start with Windows unless the user turns it off
+        public static bool FirstRunCompleted = false;
+
+        // Subtitle translation
+        public static string SubtitleTargetLang = "tr";
+        public static string SubtitleMode = "above";   // "above" = translation over the original, "cover" = replaces it
+        public static string SubtitleSourceLang = "en"; // language the subtitles are written in
+        public static bool SubtitleInCaptures = false;  // show the translation in screenshots and recordings
+
+        // The frame the user placed over the subtitles, in screen pixels. Width 0 = not chosen yet.
+        public static int SubtitleAreaX, SubtitleAreaY, SubtitleAreaWidth, SubtitleAreaHeight;
+        public static bool SubtitleAreaIsSet => SubtitleAreaWidth >= 40 && SubtitleAreaHeight >= 20;
+
+        /// <summary>The subtitle area in screen pixels. Falls back to the lower part of the primary screen.</summary>
+        public static System.Drawing.Rectangle GetSubtitleArea()
+        {
+            if (SubtitleAreaIsSet)
+            {
+                var chosen = new System.Drawing.Rectangle(SubtitleAreaX, SubtitleAreaY, SubtitleAreaWidth, SubtitleAreaHeight);
+                chosen.Intersect(System.Windows.Forms.SystemInformation.VirtualScreen); // a monitor may have been unplugged
+                if (chosen.Width >= 40 && chosen.Height >= 20)
+                    return chosen;
+            }
+
+            System.Drawing.Rectangle screen = System.Windows.Forms.Screen.PrimaryScreen.Bounds;
+            int width = (int)(screen.Width * 0.7);
+            int height = (int)(screen.Height * 0.16);
+            return new System.Drawing.Rectangle(
+                screen.Left + (screen.Width - width) / 2,
+                screen.Bottom - height - (int)(screen.Height * 0.04),
+                width, height);
+        }
+        public static int SubtitleFontSize = 26;
+
+        public const uint DefaultSubtitleHotkeyModifiers = NativeMethods.ModControl | NativeMethods.ModAlt;
+        public const uint DefaultSubtitleHotkeyKey = 0x53; // S
+        public static uint SubtitleHotkeyModifiers = DefaultSubtitleHotkeyModifiers;
+        public static uint SubtitleHotkeyKey = DefaultSubtitleHotkeyKey;
+        public static string SubtitleHotkeyDisplay => FormatHotkey(SubtitleHotkeyModifiers, SubtitleHotkeyKey);
+
+        // Quick translate widget
+        public const uint DefaultWidgetHotkeyModifiers = NativeMethods.ModControl | NativeMethods.ModAlt;
+        public const uint DefaultWidgetHotkeyKey = 0x44; // D
+        public static uint WidgetHotkeyModifiers = DefaultWidgetHotkeyModifiers;
+        public static uint WidgetHotkeyKey = DefaultWidgetHotkeyKey;
+        public static string WidgetHotkeyDisplay => FormatHotkey(WidgetHotkeyModifiers, WidgetHotkeyKey);
+
+        public static bool WidgetTopmost = true;         // stay above other windows
+        public static bool WidgetDictionary = true;      // list meanings when a single word is typed
+        public static string WidgetSourceLang = "auto";  // "auto" or a language code
+        public static string WidgetTargetLang = "tr";
+        public static bool WidgetPositionSet;
+        public static int WidgetX, WidgetY;              // where the user last left the box
 
         public const uint DefaultHotkeyModifiers = NativeMethods.ModControl | NativeMethods.ModAlt;
         public const uint DefaultHotkeyKey = 0x58; // X
@@ -94,6 +167,27 @@ namespace ScreenTranslator
             public uint? HotkeyKey { get; set; }
             public int? ShortcutSelection { get; set; } // legacy: 0, 1, 2
             public string UiLanguage { get; set; }
+            public bool? FirstRunCompleted { get; set; }
+            public string SubtitleTargetLang { get; set; }
+            public string SubtitleMode { get; set; }
+            public string SubtitleSourceLang { get; set; }
+            public bool? SubtitleInCaptures { get; set; }
+            public int? SubtitleAreaX { get; set; }
+            public int? SubtitleAreaY { get; set; }
+            public int? SubtitleAreaWidth { get; set; }
+            public int? SubtitleAreaHeight { get; set; }
+            public int? SubtitleFontSize { get; set; }
+            public uint? SubtitleHotkeyModifiers { get; set; }
+            public uint? SubtitleHotkeyKey { get; set; }
+            public uint? WidgetHotkeyModifiers { get; set; }
+            public uint? WidgetHotkeyKey { get; set; }
+            public bool? WidgetTopmost { get; set; }
+            public bool? WidgetDictionary { get; set; }
+            public string WidgetSourceLang { get; set; }
+            public string WidgetTargetLang { get; set; }
+            public bool? WidgetPositionSet { get; set; }
+            public int? WidgetX { get; set; }
+            public int? WidgetY { get; set; }
         }
 
         /// <summary>Loads saved settings. Returns false when nothing usable was found (first run).</summary>
@@ -137,8 +231,47 @@ namespace ScreenTranslator
             if (AppLanguages.Find(data.TargetLang) != null) TargetLang = data.TargetLang;
 
             AutoDetectSource = data.AutoDetectSource ?? false;
-            AutoStart = data.AutoStart ?? false;
+            AutoStart = data.AutoStart ?? AutoStart;
+            FirstRunCompleted = data.FirstRunCompleted ?? false;
             if (Loc.IsSupported(data.UiLanguage)) Loc.Current = data.UiLanguage;
+
+            if (AppLanguages.Find(data.SubtitleTargetLang) != null) SubtitleTargetLang = data.SubtitleTargetLang;
+            if (data.SubtitleMode == "above" || data.SubtitleMode == "cover") SubtitleMode = data.SubtitleMode;
+            if (AppLanguages.Find(data.SubtitleSourceLang) != null) SubtitleSourceLang = data.SubtitleSourceLang;
+            SubtitleInCaptures = data.SubtitleInCaptures ?? SubtitleInCaptures;
+            if (data.SubtitleAreaX.HasValue && data.SubtitleAreaY.HasValue && data.SubtitleAreaWidth.HasValue && data.SubtitleAreaHeight.HasValue)
+            {
+                SubtitleAreaX = data.SubtitleAreaX.Value;
+                SubtitleAreaY = data.SubtitleAreaY.Value;
+                SubtitleAreaWidth = data.SubtitleAreaWidth.Value;
+                SubtitleAreaHeight = data.SubtitleAreaHeight.Value;
+            }
+            if (data.SubtitleFontSize.HasValue) SubtitleFontSize = Math.Max(14, Math.Min(48, data.SubtitleFontSize.Value));
+
+            if (data.SubtitleHotkeyModifiers.HasValue && data.SubtitleHotkeyKey.HasValue &&
+                data.SubtitleHotkeyModifiers.Value != 0 && data.SubtitleHotkeyKey.Value != 0)
+            {
+                SubtitleHotkeyModifiers = data.SubtitleHotkeyModifiers.Value;
+                SubtitleHotkeyKey = data.SubtitleHotkeyKey.Value;
+            }
+
+            if (data.WidgetHotkeyModifiers.HasValue && data.WidgetHotkeyKey.HasValue &&
+                data.WidgetHotkeyModifiers.Value != 0 && data.WidgetHotkeyKey.Value != 0)
+            {
+                WidgetHotkeyModifiers = data.WidgetHotkeyModifiers.Value;
+                WidgetHotkeyKey = data.WidgetHotkeyKey.Value;
+            }
+
+            WidgetTopmost = data.WidgetTopmost ?? WidgetTopmost;
+            WidgetDictionary = data.WidgetDictionary ?? WidgetDictionary;
+            if (data.WidgetSourceLang == "auto" || AppLanguages.Find(data.WidgetSourceLang) != null) WidgetSourceLang = data.WidgetSourceLang;
+            if (AppLanguages.Find(data.WidgetTargetLang) != null) WidgetTargetLang = data.WidgetTargetLang;
+            if (data.WidgetPositionSet == true && data.WidgetX.HasValue && data.WidgetY.HasValue)
+            {
+                WidgetPositionSet = true;
+                WidgetX = data.WidgetX.Value;
+                WidgetY = data.WidgetY.Value;
+            }
 
             if (data.HotkeyModifiers.HasValue && data.HotkeyKey.HasValue &&
                 data.HotkeyModifiers.Value != 0 && data.HotkeyKey.Value != 0)
@@ -180,6 +313,27 @@ namespace ScreenTranslator
                 HotkeyModifiers = HotkeyModifiers,
                 HotkeyKey = HotkeyKey,
                 UiLanguage = Loc.Current,
+                FirstRunCompleted = FirstRunCompleted,
+                SubtitleTargetLang = SubtitleTargetLang,
+                SubtitleMode = SubtitleMode,
+                SubtitleSourceLang = SubtitleSourceLang,
+                SubtitleInCaptures = SubtitleInCaptures,
+                SubtitleAreaX = SubtitleAreaX,
+                SubtitleAreaY = SubtitleAreaY,
+                SubtitleAreaWidth = SubtitleAreaWidth,
+                SubtitleAreaHeight = SubtitleAreaHeight,
+                SubtitleFontSize = SubtitleFontSize,
+                SubtitleHotkeyModifiers = SubtitleHotkeyModifiers,
+                SubtitleHotkeyKey = SubtitleHotkeyKey,
+                WidgetHotkeyModifiers = WidgetHotkeyModifiers,
+                WidgetHotkeyKey = WidgetHotkeyKey,
+                WidgetTopmost = WidgetTopmost,
+                WidgetDictionary = WidgetDictionary,
+                WidgetSourceLang = WidgetSourceLang,
+                WidgetTargetLang = WidgetTargetLang,
+                WidgetPositionSet = WidgetPositionSet,
+                WidgetX = WidgetX,
+                WidgetY = WidgetY,
             };
 
             File.WriteAllText(SettingsFilePath,

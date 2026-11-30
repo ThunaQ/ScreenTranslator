@@ -1,0 +1,28 @@
+<UserControl x:Class="ScreenTranslator.HotkeyRecorder"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:local="clr-namespace:ScreenTranslator">
+
+    <UserControl.Resources>
+        <ResourceDictionary>
+            <ResourceDictionary.MergedDictionaries>
+                <ResourceDictionary Source="/Resources/Theme.xaml"/>
+            </ResourceDictionary.MergedDictionaries>
+        </ResourceDictionary>
+    </UserControl.Resources>
+
+    <StackPanel>
+        <Border x:Name="Box" Height="34" Background="{StaticResource InputBg}"
+                BorderBrush="{StaticResource LineBrush}" BorderThickness="1" CornerRadius="6"
+                Focusable="True" Cursor="Hand" FocusVisualStyle="{x:Null}"
+                MouseLeftButtonDown="Box_MouseLeftButtonDown"
+                PreviewKeyDown="Box_PreviewKeyDown"
+                GotKeyboardFocus="Box_GotKeyboardFocus"
+                LostKeyboardFocus="Box_LostKeyboardFocus">
+            <TextBlock x:Name="LabelText" VerticalAlignment="Center" Margin="12,0"
+                       FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}"/>
+        </Border>
+        <Button Content="{local:Loc shortcut.reset}" Style="{StaticResource LinkButton}"
+                HorizontalAlignment="Right" Margin="0,6,0,0" Click="Reset_Click"/>
+    </StackPanel>
+</UserControl>
