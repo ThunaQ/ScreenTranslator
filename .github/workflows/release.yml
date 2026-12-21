@@ -25,7 +25,11 @@ jobs:
         run: dotnet restore
 
       - name: Publish
-        run: dotnet publish ScreenTranslator/ScreenTranslator.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=false -o ./publish
+        shell: pwsh
+        run: |
+          # "v1.6" -> "1.6": shown in the file properties of ScreenTranslator.exe
+          $version = "${{ github.ref_name }}".TrimStart("v")
+          dotnet publish ScreenTranslator/ScreenTranslator.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=false -p:Version=$version -o ./publish
 
       - name: Ensure tessdata language files exist
         shell: pwsh
@@ -57,9 +61,18 @@ jobs:
           $version = "${{ github.ref_name }}".TrimStart("v")
           & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" /DMyAppVersion="$version" ScreenTranslator.iss
 
+      - name: Pick release notes
+        shell: pwsh
+        run: |
+          # Release notes live in docs/releases/<tag>.md. A tag without that file gets only the generated changelog.
+          $notes = "docs/releases/${{ github.ref_name }}.md"
+          if (-not (Test-Path $notes)) { New-Item -ItemType File -Force -Path $notes | Out-Null }
+          "RELEASE_NOTES=$notes" >> $env:GITHUB_ENV
+
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
+          body_path: ${{ env.RELEASE_NOTES }}
           files: |
             ./ScreenTranslator_*.zip
             ./installer_output/*.exe
