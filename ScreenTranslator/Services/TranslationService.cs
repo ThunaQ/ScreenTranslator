@@ -35,6 +35,9 @@ namespace ScreenTranslator
 
         public string EngineUsed { get; set; } = "";
 
+        /// <summary>Each piece of text with its place and translation; set only when a layout was asked for.</summary>
+        public List<LayoutBlock> Blocks { get; set; }
+
         public bool HasContent => Status == TranslationStatus.Success && !string.IsNullOrWhiteSpace(TranslatedText);
     }
 
@@ -53,6 +56,10 @@ namespace ScreenTranslator
         private TesseractEngine ocrEngine;
         private string ocrEngineLang;
 
+        private readonly SemaphoreSlim subtitleLock = new SemaphoreSlim(1, 1);
+        private TesseractEngine subtitleEngine;
+        private string subtitleEngineLang;
+
         public static string TessDataPath => Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "tessdata");
 
         public static bool IsLanguageDataInstalled(string tessLang) =>
@@ -63,7 +70,8 @@ namespace ScreenTranslator
         // ------------------------------------------------------------------
 
         public async Task<TranslationResult> TranslateCaptureAsync(
-            Bitmap capturedImage, string sourceLang, string targetLang, string tessLang, string selectedApi, bool autoDetectSource = false)
+            Bitmap capturedImage, string sourceLang, string targetLang, string tessLang, string selectedApi, bool autoDetectSource = false,
+            bool withLayout = false)
         {
             var result = new TranslationResult();
 
@@ -77,9 +85,21 @@ namespace ScreenTranslator
             }
 
             string extractedText;
+            List<LayoutBlock> blocks = null;
             try
             {
-                extractedText = await Task.Run(() => RecognizeText(capturedImage, ocrLanguages)).ConfigureAwait(false);
+                extractedText = await Task.Run(() =>
+                {
+                    if (!withLayout)
+                        return RecognizeText(capturedImage, ocrLanguages);
+
+                    OcrOutput output = RecognizeDetailed(capturedImage, ocrLanguages, out double scale);
+                    if (output == null)
+                        return "";
+
+                    blocks = BuildLayout(output, scale, capturedImage);
+                    return output.Text;
+                }).ConfigureAwait(false);
             }
             catch (Exception ex)
             {
@@ -102,6 +122,26 @@ namespace ScreenTranslator
             string textToTranslate = TrimForTranslation(extractedText);
             string effectiveSourceLang = autoDetectSource ? null : sourceLang;
 
+            if (blocks != null && blocks.Count > 0)
+            {
+                try
+                {
+                    result.EngineUsed = await TranslateBlocksAsync(blocks, targetLang, effectiveSourceLang, selectedApi).ConfigureAwait(false);
+                    result.Blocks = blocks;
+                    result.TranslatedText = string.Join("\n", blocks.Select(b => b.Translation));
+                    result.Status = TranslationStatus.Success;
+                    return result;
+                }
+                catch (Exception ex)
+                {
+                    // Both engines already failed: asking again as plain text would only make the user wait longer.
+                    AppLog.Write("Layout translation failed: " + ex);
+                    result.Status = TranslationStatus.TranslationFailed;
+                    result.Message = Loc.T("err.network");
+                    return result;
+                }
+            }
+
             try
             {
                 var (translated, engine) = await TranslateWithFallbackAsync(textToTranslate, targetLang, effectiveSourceLang, selectedApi)
@@ -122,12 +162,77 @@ namespace ScreenTranslator
             return result;
         }
 
+        /// <summary>Turns the OCR lines into blocks in captured-picture pixels and reads their colours.</summary>
+        private static List<LayoutBlock> BuildLayout(OcrOutput output, double scale, Bitmap picture)
+        {
+            var lines = new List<(string Text, RectangleF Bounds)>();
+            foreach (var (text, bounds) in output.Lines)
+            {
+                if (bounds.Width <= 0 || bounds.Height <= 0)
+                    continue;
+
+                lines.Add((text, new RectangleF(
+                    (float)((bounds.X1 - ImagePadding) / scale),
+                    (float)((bounds.Y1 - ImagePadding) / scale),
+                    (float)(bounds.Width / scale),
+                    (float)(bounds.Height / scale))));
+            }
+
+            List<LayoutBlock> blocks = TextLayout.GroupLines(lines);
+            TextLayout.SampleColors(picture, blocks);
+            return blocks;
+        }
+
+        /// <summary>
+        /// Translates every block. All blocks go in one request, one per line; if the engine changed the number of
+        /// lines, each block is translated on its own (a few at a time).
+        /// </summary>
+        private async Task<string> TranslateBlocksAsync(List<LayoutBlock> blocks, string targetLang, string sourceLang, string api)
+        {
+            string joined = TextLayout.JoinForTranslation(blocks);
+            string engineUsed = "";
+
+            if (joined.Length <= MaxTranslateLength)
+            {
+                var (translated, engine) = await TranslateWithFallbackAsync(joined, targetLang, sourceLang, api).ConfigureAwait(false);
+                string[] parts = blocks.Count == 1 ? new[] { translated.Trim() } : TextLayout.SplitTranslation(translated, blocks.Count);
+                if (parts != null)
+                {
+                    for (int i = 0; i < blocks.Count; i++)
+                        blocks[i].Translation = parts[i];
+                    return engine;
+                }
+                engineUsed = engine;
+            }
+
+            using (var gate = new SemaphoreSlim(4))
+            {
+                await Task.WhenAll(blocks.Select(async block =>
+                {
+                    await gate.WaitAsync().ConfigureAwait(false);
+                    try
+                    {
+                        var (translated, engine) = await TranslateWithFallbackAsync(TrimForTranslation(block.Text), targetLang, sourceLang, api)
+                            .ConfigureAwait(false);
+                        block.Translation = translated.Trim();
+                        engineUsed = engine;
+                    }
+                    finally
+                    {
+                        gate.Release();
+                    }
+                })).ConfigureAwait(false);
+            }
+
+            return engineUsed;
+        }
+
         // ------------------------------------------------------------------
         // Translation
         // ------------------------------------------------------------------
 
         private async Task<(string Text, string Engine)> TranslateWithFallbackAsync(
-            string text, string targetLang, string sourceLang, string preferredApi)
+            string text, string targetLang, string sourceLang, string preferredApi, TimeSpan? timeout = null)
         {
             string[] order = preferredApi == "Yandex" ? new[] { "Yandex", "Google" } : new[] { "Google", "Yandex" };
             Exception lastError = null;
@@ -136,7 +241,7 @@ namespace ScreenTranslator
             {
                 try
                 {
-                    string translated = await WithTimeout(TranslateOnceAsync(engine, text, targetLang, sourceLang), TimeSpan.FromSeconds(15))
+                    string translated = await WithTimeout(TranslateOnceAsync(engine, text, targetLang, sourceLang), timeout ?? TimeSpan.FromSeconds(15))
                         .ConfigureAwait(false);
 
                     if (!string.IsNullOrWhiteSpace(translated))
@@ -195,6 +300,8 @@ namespace ScreenTranslator
             public int CharCount;
             public bool HasBounds;
             public int MinX, MinY, MaxX, MaxY; // union of the kept lines, in processed-image pixels
+            // Lines cut at wide gaps, for the in-place layout; padded processed-image pixels.
+            public List<(string Text, Tesseract.Rect Bounds)> Lines = new List<(string Text, Tesseract.Rect Bounds)>();
 
             // Rewards confident results but also longer ones, so a pass that kept three words
             // doesn't beat a pass that read the whole paragraph.
@@ -243,7 +350,11 @@ namespace ScreenTranslator
             return string.Join("+", languages);
         }
 
-        private string RecognizeText(Bitmap source, string languages)
+        private string RecognizeText(Bitmap source, string languages) =>
+            RecognizeDetailed(source, languages, out _)?.Text ?? "";
+
+        /// <summary>The best OCR pass, with its lines and where they are. <paramref name="scale"/> = processed / original width.</summary>
+        private OcrOutput RecognizeDetailed(Bitmap source, string languages, out double scale)
         {
             ocrLock.Wait();
             try
@@ -251,6 +362,7 @@ namespace ScreenTranslator
                 TesseractEngine engine = GetOcrEngine(languages);
 
                 GrayImage gray = ToUpscaledGray(source);
+                scale = gray.Scale;
                 if (IsDarkBackground(gray.Pixels))
                     Invert(gray.Pixels); // always hand Tesseract dark text on a light background
                 StretchContrast(gray.Pixels);
@@ -259,27 +371,27 @@ namespace ScreenTranslator
 
                 // Pass 1: clean grayscale, automatic layout.
                 best = Better(best, RunVariant(engine, gray.Pixels, gray.Width, gray.Height, PageSegMode.Auto));
-                if (IsGoodEnough(best)) return best.Text;
+                if (IsGoodEnough(best)) return best;
 
                 // Pass 2: locally thresholded (handles gradients, photos, uneven backgrounds).
                 byte[] binary = AdaptiveThreshold(gray);
                 best = Better(best, RunVariant(engine, binary, gray.Width, gray.Height, PageSegMode.SingleBlock));
-                if (IsGoodEnough(best)) return best.Text;
+                if (IsGoodEnough(best)) return best;
 
                 // Pass 3: opposite polarity, in case the background guess was wrong.
                 byte[] inverted = (byte[])gray.Pixels.Clone();
                 Invert(inverted);
                 best = Better(best, RunVariant(engine, inverted, gray.Width, gray.Height, PageSegMode.Auto));
-                if (IsGoodEnough(best)) return best.Text;
+                if (IsGoodEnough(best)) return best;
 
                 // Pass 4: scattered text (buttons, labels) or a single tight line.
                 PageSegMode lastMode = source.Height <= 80 ? PageSegMode.SingleLine : PageSegMode.SparseText;
                 best = Better(best, RunVariant(engine, gray.Pixels, gray.Width, gray.Height, lastMode));
 
                 if (best == null || IsLikelyNoise(best))
-                    return "";
+                    return null;
 
-                return best.Text;
+                return best;
             }
             finally
             {
@@ -306,39 +418,104 @@ namespace ScreenTranslator
             {
                 ocrEngine?.Dispose();
                 ocrEngine = null;
-
-                var engine = new TesseractEngine(TessDataPath, languages, EngineMode.LstmOnly);
-
-                // No character whitelist: with the LSTM engine it forces wrong guesses ("l" for "|", random
-                // letters for symbols) instead of rejecting them, and it blocked every accented letter
-                // outside Turkish.
-                engine.SetVariable("user_defined_dpi", "300");
-                engine.SetVariable("preserve_interword_spaces", "1");
-
-                ocrEngine = engine;
+                ocrEngine = CreateEngine(languages);
                 ocrEngineLang = languages;
             }
             return ocrEngine;
         }
 
+        /// <summary>
+        /// Live subtitles get their own engine: a screen translation in another language no longer forces the engine
+        /// to be rebuilt (a second or more) and the two never wait for each other.
+        /// </summary>
+        private TesseractEngine GetSubtitleEngine(string languages)
+        {
+            if (subtitleEngine == null || subtitleEngineLang != languages)
+            {
+                subtitleEngine?.Dispose();
+                subtitleEngine = null;
+                subtitleEngine = CreateEngine(languages);
+                subtitleEngineLang = languages;
+            }
+            return subtitleEngine;
+        }
+
+        private static TesseractEngine CreateEngine(string languages)
+        {
+            var engine = new TesseractEngine(TessDataPath, languages, EngineMode.LstmOnly);
+
+            // No character whitelist: with the LSTM engine it forces wrong guesses ("l" for "|", random
+            // letters for symbols) instead of rejecting them, and it blocked every accented letter
+            // outside Turkish.
+            engine.SetVariable("user_defined_dpi", "300");
+            engine.SetVariable("preserve_interword_spaces", "1");
+            return engine;
+        }
+
         private static OcrOutput RunVariant(TesseractEngine engine, byte[] pixels, int width, int height, PageSegMode mode, float minWordConfidence = MinWordConfidence)
         {
-            using (Bitmap bitmap = ToPaddedBitmap(pixels, width, height, ImagePadding))
+            using (Pix img = ToPaddedPix(pixels, width, height, ImagePadding))
             {
-                return RunOcr(engine, bitmap, mode, minWordConfidence);
+                return RunOcr(engine, img, mode, minWordConfidence);
             }
         }
 
-        private static OcrOutput RunOcr(TesseractEngine engine, Bitmap bitmap, PageSegMode mode, float minWordConfidence = MinWordConfidence)
+        /// <summary>
+        /// Writes the grayscale picture straight into a Leptonica image: no Bitmap, no PNG compression and no temp
+        /// file, which used to take a good part of every read. Falls back to PNG if that ever fails.
+        /// </summary>
+        private static Pix ToPaddedPix(byte[] pixels, int width, int height, int padding)
         {
-            byte[] imageBytes;
+            int bw = width + padding * 2;
+            int bh = height + padding * 2;
+            Pix pix = null;
+
+            try
+            {
+                pix = Pix.Create(bw, bh, 8);
+                pix.XRes = 300;
+                pix.YRes = 300;
+
+                PixData data = pix.GetData();
+                int rowBytes = data.WordsPerLine * 4;
+                var row = new byte[rowBytes];
+
+                for (int y = 0; y < bh; y++)
+                {
+                    for (int i = 0; i < rowBytes; i++)
+                        row[i] = 255; // white margin: Tesseract reads text touching the image edge poorly
+
+                    int sourceY = y - padding;
+                    if (sourceY >= 0 && sourceY < height)
+                    {
+                        int source = sourceY * width;
+                        // Leptonica keeps 8-bit pixels in 32-bit words, most significant byte first: on a
+                        // little-endian machine pixel n lives at byte n ^ 3 of the line.
+                        for (int x = 0; x < width; x++)
+                            row[(x + padding) ^ 3] = pixels[source + x];
+                    }
+
+                    Marshal.Copy(row, 0, data.Data + y * rowBytes, rowBytes);
+                }
+
+                return pix;
+            }
+            catch (Exception ex)
+            {
+                pix?.Dispose();
+                Debug.WriteLine($"[ScreenTranslator] Direct Pix failed, using PNG: {ex.Message}");
+            }
+
+            using (Bitmap bitmap = ToPaddedBitmap(pixels, width, height, padding))
             using (var stream = new MemoryStream())
             {
                 bitmap.Save(stream, System.Drawing.Imaging.ImageFormat.Png);
-                imageBytes = stream.ToArray();
+                return Pix.LoadFromMemory(stream.ToArray());
             }
+        }
 
-            using (var img = Pix.LoadFromMemory(imageBytes))
+        private static OcrOutput RunOcr(TesseractEngine engine, Pix img, PageSegMode mode, float minWordConfidence = MinWordConfidence)
+        {
             using (var page = engine.Process(img, mode))
             {
                 if (string.IsNullOrWhiteSpace(page.GetText()))
@@ -354,6 +531,23 @@ namespace ScreenTranslator
                     double confidenceSum = 0;
                     int confidenceChars = 0;
 
+                    // For the in-place layout a line is cut where its words are far apart: Tesseract often reads a
+                    // label and a button on the same row as one line, but they are two separate places on screen.
+                    var pieces = new List<(string Text, Tesseract.Rect Bounds)>();
+                    var pieceWords = new List<string>();
+                    Tesseract.Rect pieceBounds = default(Tesseract.Rect);
+
+                    void FlushPiece()
+                    {
+                        if (pieceWords.Count > 0)
+                        {
+                            string piece = CleanLine(string.Join(" ", pieceWords));
+                            if (piece.Length > 0 && IsReadableLine(piece))
+                                pieces.Add((piece, pieceBounds));
+                        }
+                        pieceWords.Clear();
+                    }
+
                     iter.Begin();
                     do
                     {
@@ -365,6 +559,24 @@ namespace ScreenTranslator
                             lineWords.Add(word);
                             confidenceSum += confidence * word.Length;
                             confidenceChars += word.Length;
+
+                            if (iter.TryGetBoundingBox(PageIteratorLevel.Word, out Tesseract.Rect wordBounds) && wordBounds.Width > 0)
+                            {
+                                if (pieceWords.Count > 0)
+                                {
+                                    int gap = wordBounds.X1 - pieceBounds.X2;
+                                    int height = Math.Max(pieceBounds.Height, wordBounds.Height);
+                                    if (gap > height * 1.5 || gap < -height)
+                                        FlushPiece();
+                                }
+
+                                pieceBounds = pieceWords.Count == 0
+                                    ? wordBounds
+                                    : Tesseract.Rect.FromCoords(
+                                        Math.Min(pieceBounds.X1, wordBounds.X1), Math.Min(pieceBounds.Y1, wordBounds.Y1),
+                                        Math.Max(pieceBounds.X2, wordBounds.X2), Math.Max(pieceBounds.Y2, wordBounds.Y2));
+                                pieceWords.Add(word);
+                            }
                         }
 
                         if (iter.IsAtFinalOf(PageIteratorLevel.TextLine, PageIteratorLevel.Word))
@@ -381,9 +593,11 @@ namespace ScreenTranslator
                                 }
                             }
                             lineWords.Clear();
+                            FlushPiece();
                         }
                     }
                     while (iter.Next(PageIteratorLevel.Word));
+                    FlushPiece();
 
                     string text = MergeLines(lines);
 
@@ -408,7 +622,8 @@ namespace ScreenTranslator
                         MinX = minX,
                         MinY = minY,
                         MaxX = maxX,
-                        MaxY = maxY
+                        MaxY = maxY,
+                        Lines = pieces
                     };
                 }
             }
@@ -741,15 +956,15 @@ namespace ScreenTranslator
             return Task.Run(() => RecognizeSubtitle(area, tessLang));
         }
 
-        public Task<(string Text, string Engine)> TranslateTextAsync(string text, string targetLang, string sourceLang, string preferredApi) =>
-            TranslateWithFallbackAsync(TrimForTranslation(text), targetLang, sourceLang, preferredApi);
+        public Task<(string Text, string Engine)> TranslateTextAsync(string text, string targetLang, string sourceLang, string preferredApi, TimeSpan? timeout = null) =>
+            TranslateWithFallbackAsync(TrimForTranslation(text), targetLang, sourceLang, preferredApi, timeout);
 
         private SubtitleOcrResult RecognizeSubtitle(Bitmap area, string language)
         {
-            ocrLock.Wait();
+            subtitleLock.Wait();
             try
             {
-                TesseractEngine engine = GetOcrEngine(language);
+                TesseractEngine engine = GetSubtitleEngine(language);
 
                 // Subtitle text is big, so 1:1 is enough and much faster; only short areas get enlarged.
                 GrayImage gray = ToUpscaledGray(area, area.Height < 140 ? 1.5 : 1.0);
@@ -776,7 +991,14 @@ namespace ScreenTranslator
 
                 mask = Thicken(mask, gray.Width, gray.Height);
 
-                OcrOutput output = RunVariant(engine, mask, gray.Width, gray.Height, PageSegMode.SingleBlock, SubtitleMinWordConfidence);
+                // Only the part of the area that actually holds bright pixels goes to Tesseract. The subtitle area is
+                // usually much wider and taller than the text in it, and OCR time grows with the picture size.
+                if (!FindInkBounds(mask, gray.Width, gray.Height, out int cropX, out int cropY, out int cropW, out int cropH))
+                    return new SubtitleOcrResult();
+
+                byte[] cropped = Crop(mask, gray.Width, cropX, cropY, cropW, cropH);
+
+                OcrOutput output = RunVariant(engine, cropped, cropW, cropH, PageSegMode.SingleBlock, SubtitleMinWordConfidence);
                 if (output == null || !output.HasBounds || output.MeanConfidence < SubtitleMinMeanConfidence)
                     return new SubtitleOcrResult();
 
@@ -787,8 +1009,8 @@ namespace ScreenTranslator
                     return new SubtitleOcrResult();
 
                 double scale = gray.Scale;
-                float x = (float)Math.Max(0, (output.MinX - ImagePadding) / scale);
-                float y = (float)Math.Max(0, (output.MinY - ImagePadding) / scale);
+                float x = (float)Math.Max(0, (output.MinX - ImagePadding + cropX) / scale);
+                float y = (float)Math.Max(0, (output.MinY - ImagePadding + cropY) / scale);
                 float w = (float)Math.Max(1, (output.MaxX - output.MinX) / scale);
                 float h = (float)Math.Max(1, (output.MaxY - output.MinY) / scale);
 
@@ -805,8 +1027,48 @@ namespace ScreenTranslator
             }
             finally
             {
-                ocrLock.Release();
+                subtitleLock.Release();
             }
+        }
+
+        /// <summary>Smallest box holding every black (text) pixel of the mask, plus a margin.</summary>
+        private static bool FindInkBounds(byte[] mask, int width, int height, out int x, out int y, out int w, out int h)
+        {
+            int minX = width, minY = height, maxX = -1, maxY = -1;
+
+            for (int row = 0; row < height; row++)
+            {
+                int start = row * width;
+                for (int col = 0; col < width; col++)
+                {
+                    if (mask[start + col] != 0) continue;
+                    if (col < minX) minX = col;
+                    if (col > maxX) maxX = col;
+                    if (row < minY) minY = row;
+                    maxY = row;
+                }
+            }
+
+            if (maxX < 0)
+            {
+                x = y = w = h = 0;
+                return false;
+            }
+
+            const int margin = 10;
+            x = Math.Max(0, minX - margin);
+            y = Math.Max(0, minY - margin);
+            w = Math.Min(width, maxX + margin + 1) - x;
+            h = Math.Min(height, maxY + margin + 1) - y;
+            return w > 0 && h > 0;
+        }
+
+        private static byte[] Crop(byte[] pixels, int width, int x, int y, int w, int h)
+        {
+            var result = new byte[w * h];
+            for (int row = 0; row < h; row++)
+                Buffer.BlockCopy(pixels, (y + row) * width + x, result, row * w, w);
+            return result;
         }
 
         private static readonly char[] SubtitleEdgeChars =
@@ -889,6 +1151,10 @@ namespace ScreenTranslator
 
         public void Dispose()
         {
+            subtitleLock.Wait(2000);
+            try { subtitleEngine?.Dispose(); subtitleEngine = null; }
+            finally { subtitleLock.Release(); }
+
             ocrLock.Wait(2000);
             try
             {

@@ -42,6 +42,7 @@ namespace ScreenTranslator
         private Point startPoint;
 
         private ResultPopup popup;
+        private LayoutOverlay layoutOverlay;
         private SettingsWindow settingsWindow;
         private HistoryWindow historyWindow;
         private int requestCounter;
@@ -109,7 +110,8 @@ namespace ScreenTranslator
             menu.Items.Add(Loc.T(subtitlesOn ? "tray.subtitles.stop" : "tray.subtitles.start"), null, (s, e) => ToggleSubtitles());
             menu.Items.Add(Loc.T("tray.subtitles.area"), null, (s, e) => OpenSubtitleAreaEditor());
             menu.Items.Add(new System.Windows.Forms.ToolStripSeparator());
-            menu.Items.Add(Loc.T("tray.history"), null, (s, e) => OpenHistory());
+            if (AppSettings.KeepHistory)
+                menu.Items.Add(Loc.T("tray.history"), null, (s, e) => OpenHistory());
             menu.Items.Add(Loc.T("tray.settings"), null, (s, e) => OpenSettings());
             menu.Items.Add(new System.Windows.Forms.ToolStripSeparator());
             menu.Items.Add(Loc.T("tray.exit"), null, (s, e) => System.Windows.Application.Current.Shutdown());
@@ -160,7 +162,11 @@ namespace ScreenTranslator
             {
                 RegisterHotkey();
                 UpdateTrayText();
+                BuildTrayMenu();
                 quickWindow?.ApplySettings();
+
+                if (!AppSettings.KeepHistory)
+                    historyWindow?.Close();
             }
         }
 
@@ -361,7 +367,7 @@ namespace ScreenTranslator
 
             try
             {
-                bool hadPopup = popup != null;
+                bool hadPopup = popup != null || layoutOverlay != null;
                 ClosePopup();
 
                 int delay = Math.Max(initialDelayMs, hadPopup ? 80 : 0);
@@ -430,6 +436,7 @@ namespace ScreenTranslator
             Height = SystemParameters.VirtualScreenHeight;
 
             FrozenImage.Source = ToBitmapSource(frozenScreen);
+            BrightImage.Source = FrozenImage.Source;
             SelectionBox.Visibility = Visibility.Collapsed;
             DimHole.Rect = new Rect(0, 0, 0, 0);
             HintPill.Visibility = Visibility.Visible;
@@ -452,6 +459,7 @@ namespace ScreenTranslator
 
             Hide();
             FrozenImage.Source = null;
+            BrightImage.Source = null;
 
             frozenScreen?.Dispose();
             frozenScreen = null;
@@ -459,7 +467,7 @@ namespace ScreenTranslator
 
         private void CanvasArea_SizeChanged(object sender, SizeChangedEventArgs e)
         {
-            DimFull.Rect = new Rect(0, 0, e.NewSize.Width, e.NewSize.Height);
+            // Nothing to do: the dim layer stretches by itself.
         }
 
         private void Window_KeyDown(object sender, KeyEventArgs e)
@@ -579,9 +587,13 @@ namespace ScreenTranslator
             {
                 using (crop)
                 {
+                    bool inPlace = AppSettings.CaptureInPlace;
+                    BitmapSource snapshot = inPlace ? ToBitmapSource(crop) : null;
+                    int pictureWidth = crop.Width, pictureHeight = crop.Height;
+
                     TranslationResult result = await translationService.TranslateCaptureAsync(
                         crop, AppSettings.SourceLang, AppSettings.TargetLang, AppSettings.TessLang,
-                        AppSettings.SelectedApi, AppSettings.AutoDetectSource);
+                        AppSettings.SelectedApi, AppSettings.AutoDetectSource, inPlace);
 
                     if (requestId != requestCounter)
                         return; // a newer capture replaced this one
@@ -591,7 +603,26 @@ namespace ScreenTranslator
                     if (result.HasContent)
                     {
                         TranslationHistory.Add(result.ExtractedText, result.TranslatedText);
-                        ShowPopup(PopupKind.Result, result.TranslatedText, anchor);
+
+                        if (inPlace && result.Blocks != null && result.Blocks.Count > 0)
+                        {
+                            // The "Translating..." pill fades out while the translation fades in over the text.
+                            ResultPopup loading = popup;
+                            popup = null;
+                            loading?.FadeOutAndClose();
+
+                            layoutOverlay = new LayoutOverlay(snapshot, pictureWidth, pictureHeight, result.Blocks, result.TranslatedText, anchor);
+                            layoutOverlay.Closed += (s, e) =>
+                            {
+                                if (ReferenceEquals(s, layoutOverlay))
+                                    layoutOverlay = null;
+                            };
+                            layoutOverlay.Show();
+                        }
+                        else
+                        {
+                            ShowPopup(PopupKind.Result, result.TranslatedText, anchor);
+                        }
                     }
                     else
                     {
@@ -628,6 +659,10 @@ namespace ScreenTranslator
             ResultPopup old = popup;
             popup = null;
             old?.Close();
+
+            LayoutOverlay oldLayout = layoutOverlay;
+            layoutOverlay = null;
+            oldLayout?.Close();
         }
 
         // ------------------------------------------------------------------
@@ -649,6 +684,7 @@ namespace ScreenTranslator
 
             frozenScreen?.Dispose();
             popup?.Close();
+            layoutOverlay?.Close();
             translationService.Dispose();
 
             if (trayIcon != null)

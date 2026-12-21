@@ -74,6 +74,10 @@ namespace ScreenTranslator
         public static bool AutoDetectSource = false;
         public static bool AutoStart = true; // new installs start with Windows unless the user turns it off
         public static bool FirstRunCompleted = false;
+        public static bool KeepHistory = true;           // remember recent translations in the History window
+        // Experimental, off by default: draw the screen translation over the original text instead of in the bubble.
+        // Saved under a new name so the earlier "on" default of the first version does not carry over.
+        public static bool CaptureInPlace = false;
 
         // Subtitle translation
         public static string SubtitleTargetLang = "tr";
@@ -168,6 +172,8 @@ namespace ScreenTranslator
             public int? ShortcutSelection { get; set; } // legacy: 0, 1, 2
             public string UiLanguage { get; set; }
             public bool? FirstRunCompleted { get; set; }
+            public bool? KeepHistory { get; set; }
+            public bool? InPlaceExperimental { get; set; }
             public string SubtitleTargetLang { get; set; }
             public string SubtitleMode { get; set; }
             public string SubtitleSourceLang { get; set; }
@@ -233,6 +239,8 @@ namespace ScreenTranslator
             AutoDetectSource = data.AutoDetectSource ?? false;
             AutoStart = data.AutoStart ?? AutoStart;
             FirstRunCompleted = data.FirstRunCompleted ?? false;
+            KeepHistory = data.KeepHistory ?? KeepHistory;
+            CaptureInPlace = data.InPlaceExperimental ?? CaptureInPlace;
             if (Loc.IsSupported(data.UiLanguage)) Loc.Current = data.UiLanguage;
 
             if (AppLanguages.Find(data.SubtitleTargetLang) != null) SubtitleTargetLang = data.SubtitleTargetLang;
@@ -314,6 +322,8 @@ namespace ScreenTranslator
                 HotkeyKey = HotkeyKey,
                 UiLanguage = Loc.Current,
                 FirstRunCompleted = FirstRunCompleted,
+                KeepHistory = KeepHistory,
+                InPlaceExperimental = CaptureInPlace,
                 SubtitleTargetLang = SubtitleTargetLang,
                 SubtitleMode = SubtitleMode,
                 SubtitleSourceLang = SubtitleSourceLang,

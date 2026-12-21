@@ -138,6 +138,20 @@
 
                     <TextBlock Text="{local:Loc section.general}" Style="{StaticResource SectionTitle}" Margin="0,0,0,14"/>
 
+                    <CheckBox x:Name="ChkInPlace" Style="{StaticResource ToggleSwitch}" Margin="0,0,0,18">
+                        <StackPanel>
+                            <TextBlock Text="{local:Loc inplace.label}" Style="{StaticResource RowLabel}"/>
+                            <TextBlock Text="{local:Loc inplace.hint}" Style="{StaticResource Hint}" Margin="0,2,0,0"/>
+                        </StackPanel>
+                    </CheckBox>
+
+                    <CheckBox x:Name="ChkKeepHistory" Style="{StaticResource ToggleSwitch}" Margin="0,0,0,18">
+                        <StackPanel>
+                            <TextBlock Text="{local:Loc history.keep.label}" Style="{StaticResource RowLabel}"/>
+                            <TextBlock Text="{local:Loc history.keep.hint}" Style="{StaticResource Hint}" Margin="0,2,0,0"/>
+                        </StackPanel>
+                    </CheckBox>
+
                     <CheckBox x:Name="ChkStartUp" Style="{StaticResource ToggleSwitch}">
                         <StackPanel>
                             <TextBlock Text="{local:Loc startup.label}" Style="{StaticResource RowLabel}"/>

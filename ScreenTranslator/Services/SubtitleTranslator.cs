@@ -31,7 +31,8 @@ namespace ScreenTranslator
     /// </summary>
     public sealed class SubtitleTranslator : IDisposable
     {
-        private const int IntervalMs = 250;          // pause between looks at the screen
+        private const int IntervalMs = 110;          // pause between looks at the screen (cheap: OCR only runs on change)
+        private static readonly TimeSpan LiveTimeout = TimeSpan.FromSeconds(4); // a slow engine is skipped quickly
         private const int ForceRefreshMs = 2000;     // read again at least this often, even if the picture looks the same
         private const int MaxCache = 80;
         private const double SureConfidence = 88;    // reads at least this clean are translated immediately
@@ -42,6 +43,7 @@ namespace ScreenTranslator
         private readonly TranslationService service;
         private readonly Dispatcher dispatcher;
         private readonly ConcurrentDictionary<string, string> cache = new ConcurrentDictionary<string, string>();
+        private readonly ConcurrentDictionary<string, Task<string>> inFlight = new ConcurrentDictionary<string, Task<string>>();
         private readonly object sync = new object();
 
         private CancellationTokenSource cts;
@@ -54,11 +56,13 @@ namespace ScreenTranslator
         private string shownTranslation = "";
         private WpfRect latestOriginal;
         private WpfRect latestMonitor;
+        private WpfRect latestArea;
         private int translateFailures;
 
         // Only touched by the reading loop.
         private string pendingText = "";
-        private int emptyReads;
+        private DateTime emptySince = DateTime.MinValue; // when the area turned empty; MinValue = it is not
+        private const int GoneAfterMs = 650;             // empty this long: the subtitle is really gone, not a flicker
 
         public SubtitleTranslator(TranslationService service, Dispatcher dispatcher)
         {
@@ -88,6 +92,7 @@ namespace ScreenTranslator
 
             overlay = window;
             cache.Clear();
+            inFlight.Clear();
             lock (sync)
             {
                 requestId = 0;
@@ -96,7 +101,7 @@ namespace ScreenTranslator
                 shownTranslation = "";
             }
             pendingText = "";
-            emptyReads = 0;
+            emptySince = DateTime.MinValue;
             translateFailures = 0;
 
             cts = new CancellationTokenSource();
@@ -150,7 +155,8 @@ namespace ScreenTranslator
                         bool[] signature = ComputeSignature(bitmap, out int brightCount);
                         bool changed = lastSignature == null
                                        || SignatureDifference(signature, lastSignature) >= 3
-                                       || (started - lastRead).TotalMilliseconds > ForceRefreshMs;
+                                       || (started - lastRead).TotalMilliseconds > ForceRefreshMs
+                                       || emptySince != DateTime.MinValue; // keep looking until "gone" is decided
                         lastSignature = signature;
 
                         if (changed)
@@ -204,8 +210,21 @@ namespace ScreenTranslator
             {
                 pendingText = "";
 
-                // Two empty looks in a row: the subtitle is really gone (one miss can be a flicker).
-                if (++emptyReads >= 2)
+                bool showing;
+                lock (sync)
+                    showing = shownSource.Length > 0 || translatingText.Length > 0;
+
+                if (!showing)
+                {
+                    emptySince = DateTime.MinValue; // nothing on screen to take away
+                    return;
+                }
+
+                // Empty for a while: the subtitle is really gone (a missed read or two is just a flicker).
+                if (emptySince == DateTime.MinValue)
+                    emptySince = DateTime.UtcNow;
+
+                if ((DateTime.UtcNow - emptySince).TotalMilliseconds >= GoneAfterMs)
                 {
                     bool hadSomething;
                     lock (sync)
@@ -217,25 +236,30 @@ namespace ScreenTranslator
                         translatingText = "";
                     }
 
+                    emptySince = DateTime.MinValue; // decided; no need to keep looking
+
                     if (hadSomething)
                         OnUi(ct, ov.HideOverlay);
                 }
                 return;
             }
 
-            emptyReads = 0;
+            emptySince = DateTime.MinValue;
 
             WpfRect original = ToDips(area, ocr);
             WpfRect monitor = ToDips(System.Windows.Forms.Screen.FromRectangle(area).Bounds);
+            WpfRect areaDips = ToDips(area);
 
             string showNow = null;
             bool startTranslation = false;
+            bool prefetch = false;
             int id = 0;
 
             lock (sync)
             {
                 latestOriginal = original;
                 latestMonitor = monitor;
+                latestArea = areaDips;
 
                 if (shownSource.Length > 0 && Similarity(text, shownSource) >= 0.85)
                 {
@@ -248,11 +272,16 @@ namespace ScreenTranslator
                 }
                 else
                 {
-                    bool trustworthy = ocr.Confidence >= SureConfidence
-                                       || (pendingText.Length > 0 && Similarity(text, pendingText) >= 0.85);
+                    bool confirmed = pendingText.Length > 0 && Similarity(text, pendingText) >= 0.85;
+                    bool trustworthy = ocr.Confidence >= SureConfidence || confirmed;
 
                     if (trustworthy)
                     {
+                        // When a second read confirms the first, use the first: its translation was already
+                        // requested in the background and is probably here by now.
+                        if (confirmed)
+                            text = pendingText;
+
                         id = ++requestId;
                         translatingText = text;
                         shownSource = "";
@@ -262,14 +291,18 @@ namespace ScreenTranslator
                     }
                     else
                     {
-                        pendingText = text;       // wait for a second matching read before trusting it
+                        pendingText = text;       // wait for a second matching read before showing it...
+                        prefetch = true;          // ...but start translating it now, so it is ready if confirmed
                     }
                 }
             }
 
+            if (prefetch)
+                Prefetch(text);
+
             if (showNow != null)
             {
-                OnUi(ct, () => ov.Present(showNow, original, monitor, AppSettings.SubtitleMode, AppSettings.SubtitleFontSize));
+                OnUi(ct, () => ov.Present(showNow, original, areaDips, monitor, AppSettings.SubtitleMode, AppSettings.SubtitleFontSize));
             }
             else if (startTranslation)
             {
@@ -283,12 +316,13 @@ namespace ScreenTranslator
                         translatingText = "";
                     }
 
-                    OnUi(ct, () => ov.Present(cached, original, monitor, AppSettings.SubtitleMode, AppSettings.SubtitleFontSize));
+                    OnUi(ct, () => ov.Present(cached, original, areaDips, monitor, AppSettings.SubtitleMode, AppSettings.SubtitleFontSize));
                 }
                 else
                 {
-                    // The old translation belongs to the previous subtitle; don't leave it hanging over the new one.
-                    OnUi(ct, ov.HideOverlay);
+                    // The old translation belongs to the previous subtitle. It stays for a moment (no blink) and is
+                    // replaced as soon as the new one arrives; if that takes long, it goes away.
+                    OnUi(ct, () => ov.HideAfter(1000));
                     _ = TranslateAndShowAsync(text, id, ct, ov);
                 }
             }
@@ -318,7 +352,7 @@ namespace ScreenTranslator
                 return;
             }
 
-            WpfRect original, monitor;
+            WpfRect original, areaDips, monitor;
             lock (sync)
             {
                 if (id != requestId || ct.IsCancellationRequested)
@@ -329,24 +363,55 @@ namespace ScreenTranslator
                 translatingText = "";
                 original = latestOriginal;    // the subtitle may have moved while we waited
                 monitor = latestMonitor;
+                areaDips = latestArea;
             }
 
-            OnUi(ct, () => ov.Present(translation, original, monitor, AppSettings.SubtitleMode, AppSettings.SubtitleFontSize));
+            OnUi(ct, () => ov.Present(translation, original, areaDips, monitor, AppSettings.SubtitleMode, AppSettings.SubtitleFontSize));
         }
 
         private static string CacheKey(string text) =>
             AppSettings.SubtitleSourceLang + ">" + AppSettings.SubtitleTargetLang + "|" + text;
 
-        private async Task<string> TranslateAsync(string text)
+        /// <summary>
+        /// The translation of <paramref name="text"/>: from the cache, from a request already on its way (a prefetch),
+        /// or from a new request. The same sentence is never sent twice at the same time.
+        /// </summary>
+        private Task<string> TranslateAsync(string text)
         {
-            var result = await service.TranslateTextAsync(
-                text, AppSettings.SubtitleTargetLang, AppSettings.SubtitleSourceLang, AppSettings.SelectedApi).ConfigureAwait(false);
+            string key = CacheKey(text);
+            if (cache.TryGetValue(key, out string cached))
+                return Task.FromResult(cached);
 
-            if (cache.Count >= MaxCache)
-                cache.Clear();
+            return inFlight.GetOrAdd(key, k => FetchAsync(text, k));
+        }
 
-            cache[CacheKey(text)] = result.Text;
-            return result.Text;
+        private async Task<string> FetchAsync(string text, string key)
+        {
+            await Task.Yield(); // let GetOrAdd store this task before the finally below can remove it
+            try
+            {
+                var result = await service.TranslateTextAsync(
+                    text, AppSettings.SubtitleTargetLang, AppSettings.SubtitleSourceLang, AppSettings.SelectedApi, LiveTimeout)
+                    .ConfigureAwait(false);
+
+                if (cache.Count >= MaxCache)
+                    cache.Clear();
+
+                cache[key] = result.Text;
+                return result.Text;
+            }
+            finally
+            {
+                inFlight.TryRemove(key, out _);
+            }
+        }
+
+        /// <summary>Starts translating a read that is not trusted yet. Nothing is shown; a failure here is ignored.</summary>
+        private void Prefetch(string text)
+        {
+            TranslateAsync(text).ContinueWith(
+                t => AppLog.Write("Subtitle prefetch failed: " + t.Exception?.GetBaseException().Message),
+                CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
         }
 
         private void OnUi(CancellationToken ct, Action action)

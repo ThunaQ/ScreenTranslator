@@ -6,12 +6,30 @@ It is built for places where text is not selectable: games, embedded interfaces,
 
 ## Screenshots
 
-| | |
-| --- | --- |
-| ![Screen capture translation](docs/images/capture.png) | ![Live subtitle translation](docs/images/subtitles.png) |
-| **Capture translation.** Drag a box around any text and the translation appears next to it. | **Live subtitles.** The translation sits above the original subtitle while you watch. |
-| ![Quick translate box](docs/images/quick-translate.png) | ![Settings](docs/images/settings.png) |
-| **Quick translate.** Type a word for its meanings or a sentence for its translation. | **Settings.** Three tabs, instant interface language, configurable shortcuts. |
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="docs/images/capture.png" alt="Screen capture translation">
+      <br><b>Capture translation.</b> Drag a box around any text and the translation appears next to it.
+    </td>
+    <td width="50%" valign="top">
+      <img src="docs/images/quick-translate.png" alt="Quick translate box">
+      <br><b>Quick translate.</b> Type a word for its meanings or a sentence for its translation.
+    </td>
+  </tr>
+  <tr>
+    <td colspan="2" align="center">
+      <img src="docs/images/subtitles.png" alt="Live subtitle translation">
+      <br><b>Live subtitles.</b> The translation sits above the original subtitle while you watch.
+    </td>
+  </tr>
+  <tr>
+    <td colspan="2" align="center">
+      <img src="docs/images/settings.png" alt="Settings window" width="420">
+      <br><b>Settings.</b> Three tabs, instant interface language, configurable shortcuts.
+    </td>
+  </tr>
+</table>
 
 ## What it does
 
@@ -32,7 +50,7 @@ Turn on subtitle translation (default `Ctrl+Alt+S`, or from the tray menu) and t
 - The translation sits above the original, so one-line and two-line subtitles never overlap their translation. Or choose to cover the original with the translation instead.
 - Subtitle language, target language and text size are set separately from screenshot translation.
 - Reading and translating run side by side, repeated lines are cached, and unreliable reads are checked twice before they are shown.
-- The translation window is click-through and hidden from screen capture, so it never reads its own output.
+- The translation window is click-through. By default it is hidden from screenshots and recordings, so the app never reads its own output. An option in Settings shows it in screenshots and recordings too (when the translation is shown above the original).
 
 ### Quick translate box
 
@@ -73,7 +91,7 @@ Open Settings from the tray icon. It has three tabs.
 | Tab | What you can change |
 | --- | --- |
 | General | Interface language, translation engine, source and target language (or auto-detect), capture shortcut, start with Windows |
-| Subtitles | Subtitle language and target language, subtitle area, how the translation is shown, text size, subtitle shortcut |
+| Subtitles | Subtitle language and target language, subtitle area, how the translation is shown, text size, show the translation in screenshots and recordings, subtitle shortcut |
 | Quick translate | Shortcut, keep the box on top of other windows, show meanings for single words |
 
 Default shortcuts: capture `Ctrl+Alt+X`, subtitles `Ctrl+Alt+S`, quick translate `Ctrl+Alt+D`. On some keyboard layouts `Ctrl+Alt+letter` collides with AltGr characters. If a character stops being typed, change the shortcut in Settings.

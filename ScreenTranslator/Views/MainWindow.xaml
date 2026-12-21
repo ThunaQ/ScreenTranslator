@@ -15,19 +15,16 @@
         <!-- Frozen screenshot taken before this window appears, so the overlay can never end up in the capture -->
         <Image x:Name="FrozenImage" Stretch="Fill" RenderOptions.BitmapScalingMode="NearestNeighbor"/>
 
-        <!-- Dim layer with a clear hole over the selection -->
-        <Path Fill="#99000000" IsHitTestVisible="False" HorizontalAlignment="Left" VerticalAlignment="Top">
-            <Path.Data>
-                <CombinedGeometry GeometryCombineMode="Exclude">
-                    <CombinedGeometry.Geometry1>
-                        <RectangleGeometry x:Name="DimFull" Rect="0,0,100,100"/>
-                    </CombinedGeometry.Geometry1>
-                    <CombinedGeometry.Geometry2>
-                        <RectangleGeometry x:Name="DimHole" Rect="0,0,0,0"/>
-                    </CombinedGeometry.Geometry2>
-                </CombinedGeometry>
-            </Path.Data>
-        </Path>
+        <!-- Dim layer. It never changes while dragging, so it is drawn once. -->
+        <Rectangle Fill="#99000000" IsHitTestVisible="False"/>
+
+        <!-- The same screenshot again, undimmed, clipped to the selection. Moving the clip only repaints the
+             selection's own area, so the frame follows the mouse without lag even on large screens. -->
+        <Image x:Name="BrightImage" Stretch="Fill" RenderOptions.BitmapScalingMode="NearestNeighbor" IsHitTestVisible="False">
+            <Image.Clip>
+                <RectangleGeometry x:Name="DimHole" Rect="0,0,0,0"/>
+            </Image.Clip>
+        </Image>
 
         <Canvas x:Name="CanvasArea"
                 Background="Transparent"

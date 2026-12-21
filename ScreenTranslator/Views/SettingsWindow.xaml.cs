@@ -56,6 +56,8 @@ namespace ScreenTranslator
 
             ChkAutoDetect.IsChecked = AppSettings.AutoDetectSource;
             ChkStartUp.IsChecked = AppSettings.AutoStart;
+            ChkKeepHistory.IsChecked = AppSettings.KeepHistory;
+            ChkInPlace.IsChecked = AppSettings.CaptureInPlace;
             ChkWidgetTopmost.IsChecked = AppSettings.WidgetTopmost;
             ChkWidgetDictionary.IsChecked = AppSettings.WidgetDictionary;
             ChkSubInCaptures.IsChecked = AppSettings.SubtitleInCaptures;
@@ -306,6 +308,10 @@ namespace ScreenTranslator
             AppSettings.TargetLang = target.Code;
             AppSettings.AutoDetectSource = auto;
             AppSettings.AutoStart = ChkStartUp.IsChecked == true;
+            AppSettings.CaptureInPlace = ChkInPlace.IsChecked == true;
+            AppSettings.KeepHistory = ChkKeepHistory.IsChecked == true;
+            if (!AppSettings.KeepHistory)
+                TranslationHistory.Clear(); // turning it off also forgets what was already kept
             AppSettings.HotkeyModifiers = RecCapture.Modifiers;
             AppSettings.HotkeyKey = RecCapture.VirtualKey;
 

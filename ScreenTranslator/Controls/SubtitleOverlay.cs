@@ -36,6 +36,11 @@ namespace ScreenTranslator
         private Rect maskBounds;
         private bool maskActive;
 
+        private readonly DispatcherTimer hideTimer = new DispatcherTimer();
+        private bool hasAnchor;
+        private string anchorMode;
+        private double anchorTop, anchorBottom, anchorCenter;
+
         public SubtitleOverlay()
         {
             WindowStyle = WindowStyle.None;
@@ -66,6 +71,9 @@ namespace ScreenTranslator
             };
 
             Content = card;
+
+            hideTimer.Tick += (s, e) => HideOverlay();
+            Closed += (s, e) => hideTimer.Stop();
         }
 
         /// <summary>
@@ -115,19 +123,22 @@ namespace ScreenTranslator
         }
 
         /// <summary>
-        /// Shows the translation. <paramref name="original"/> is where the original subtitle sits and
-        /// <paramref name="monitor"/> the screen it is on, both in WPF units. The box is anchored at the original's
-        /// edge and grows upward, so a subtitle that turns from one line into two never overlaps its translation.
+        /// Shows the translation. <paramref name="original"/> is where the original subtitle sits, <paramref name="area"/>
+        /// the subtitle area the user chose and <paramref name="monitor"/> the screen it is on, all in WPF units.
+        /// The box is anchored at the original's edge and grows upward, so a subtitle that turns from one line into
+        /// two never overlaps its translation.
         /// </summary>
-        public void Present(string translation, Rect original, Rect monitor, string mode, double fontSize)
+        public void Present(string translation, Rect original, Rect area, Rect monitor, string mode, double fontSize)
         {
             bool cover = mode == "cover";
 
+            hideTimer.Stop(); // a translation is here: no pending hide
             SetCaptureVisibility(AppSettings.SubtitleInCaptures && !cover);
 
-            // Ignore pixel jitter so the box doesn't tremble while the same subtitle stays on screen.
-            if (IsVisible && translation == lastText && mode == lastMode
-                && Math.Abs(fontSize - lastFontSize) < 0.1 && IsNear(original, lastOriginal, 4))
+            // The same translation stays exactly where it is. Above the original, its place no longer depends on the
+            // OCR box at all; only "cover" follows the size of the original, ignoring pixel jitter.
+            if (IsVisible && translation == lastText && mode == lastMode && Math.Abs(fontSize - lastFontSize) < 0.1
+                && (!cover || IsNear(original, lastOriginal, 4)))
                 return;
 
             lastText = translation;
@@ -135,10 +146,36 @@ namespace ScreenTranslator
             lastFontSize = fontSize;
             lastOriginal = original;
 
+            // A steady place. The OCR box changes with every subtitle (one line or two, a long or a short sentence),
+            // and following it made the translation jump around. Subtitles are centred in the video, so the box is
+            // always centred on the subtitle area; vertically the anchor only ever moves up (above) or down (cover),
+            // because subtitles grow upward from a fixed bottom line.
+            if (!hasAnchor || mode != anchorMode)
+            {
+                anchorTop = original.Top;
+                anchorBottom = original.Bottom;
+                anchorMode = mode;
+                hasAnchor = true;
+            }
+            else
+            {
+                anchorTop = Math.Min(anchorTop, original.Top);
+                anchorBottom = Math.Max(anchorBottom, original.Bottom);
+            }
+            // If the subtitle clearly is not in the middle of the area (an area drawn off-centre, a side caption),
+            // follow the subtitle itself instead, so the translation still sits over it.
+            double areaCenter = area.Left + area.Width / 2;
+            double originalCenter = original.Left + original.Width / 2;
+            anchorCenter = Math.Abs(originalCenter - areaCenter) <= Math.Max(80, area.Width * 0.15)
+                ? areaCenter
+                : originalCenter;
+
             text.Text = translation;
             text.FontSize = fontSize;
 
-            double maxWidth = Math.Max(320, monitor.Width * 0.8);
+            // Wrap at a steady width (about the subtitle area's), so long translations become two lines in the same
+            // place instead of one line that runs off to the sides.
+            double maxWidth = Math.Max(320, Math.Min(monitor.Width * 0.8, Math.Max(area.Width, 480)));
             card.Background = cover ? CoverBackground : AboveBackground;
             card.MaxWidth = maxWidth;
             card.MinWidth = cover ? Math.Min(maxWidth, original.Width + 32) : 0;
@@ -147,8 +184,8 @@ namespace ScreenTranslator
             card.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
             Size size = card.DesiredSize;
 
-            double left = original.Left + original.Width / 2 - size.Width / 2;
-            double bottom = cover ? original.Bottom + 8 : original.Top - Gap;
+            double left = anchorCenter - size.Width / 2;
+            double bottom = cover ? anchorBottom + 8 : anchorTop - Gap;
             double top = bottom - size.Height;
 
             if (left + size.Width > monitor.Right) left = monitor.Right - size.Width;
@@ -166,11 +203,29 @@ namespace ScreenTranslator
             }
 
             if (!IsVisible)
+            {
+                Opacity = 0;
                 Show();
+                BeginAnimation(OpacityProperty, new System.Windows.Media.Animation.DoubleAnimation(1, TimeSpan.FromMilliseconds(120)));
+            }
+        }
+
+        /// <summary>
+        /// Hides the translation unless a new one arrives first. Used when the subtitle changed: the old translation
+        /// stays for a moment instead of blinking off and on while the new one is on its way.
+        /// </summary>
+        public void HideAfter(int milliseconds)
+        {
+            if (!IsVisible || hideTimer.IsEnabled)
+                return;
+
+            hideTimer.Interval = TimeSpan.FromMilliseconds(milliseconds);
+            hideTimer.Start();
         }
 
         public void HideOverlay()
         {
+            hideTimer.Stop();
             lastText = null;
 
             lock (maskLock)

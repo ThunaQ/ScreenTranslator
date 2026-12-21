@@ -32,6 +32,9 @@ namespace ScreenTranslator
 
         public static void Add(string originalText, string translatedText)
         {
+            if (!AppSettings.KeepHistory)
+                return; // the user asked us not to remember anything
+
             lock (sync)
             {
                 entries.Insert(0, new TranslationHistoryEntry
